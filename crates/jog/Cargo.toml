@@ -6,7 +6,7 @@ rust-version.workspace = true
 description = "Single-binary static file code generator powered by Boa JavaScript, inspired by cog"
 license.workspace = true
 repository.workspace = true
-readme = "../../readme.md"
+readme = "../../README.md"
 keywords = ["codegen", "cog", "javascript", "boa", "cli"]
 categories = ["command-line-utilities", "development-tools"]
 

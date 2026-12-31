@@ -39,13 +39,13 @@ jog -r -c src/
 
 ## Project Layout
 
-- `src/cli.rs` & `src/options.rs` — CLI argument parsing (`clap`) and runtime configuration
-- `src/runner.rs` — `.gitignore`-aware file discovery, parallel execution, atomic writes, `--check`
-- `src/parser.rs` — Fast-path (`memmem`) + 3-state marker parser (`Outside` → `InCode` → `InOutput`)
-- `src/whitespace.rs` — Common prefix stripping, dedent/reindent, blank-line trimming
-- `src/checksum.rs` — SHA-256 `(sum: ...)` verification and formatting
-- `src/host_api.rs` — Sandboxed `jog` global API (`out`, `outl`, `readFile`, `readJson`, etc.)
-- `src/engine/` — `JsEngine` trait and `BoaEngine` implementation
+- `crates/jog/src/cli.rs` & `crates/jog/src/options.rs` — CLI argument parsing (`clap`) and runtime configuration
+- `crates/jog/src/runner.rs` — `.gitignore`-aware file discovery, parallel execution, atomic writes, `--check`
+- `crates/jog/src/parser.rs` — Fast-path (`memmem`) + 3-state marker parser (`Outside` → `InCode` → `InOutput`)
+- `crates/jog/src/whitespace.rs` — Common prefix stripping, dedent/reindent, blank-line trimming
+- `crates/jog/src/checksum.rs` — SHA-256 `(sum: ...)` verification and formatting
+- `crates/jog/src/host_api.rs` — Sandboxed `jog` global API (`out`, `outl`, `readFile`, `readJson`, etc.)
+- `crates/jog/src/engine/` — `JsEngine` trait and `BoaEngine` implementation
 - `docs/architecture.md` — High-level architecture report
 
 ## License

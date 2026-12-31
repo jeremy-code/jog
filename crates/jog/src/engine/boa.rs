@@ -29,7 +29,7 @@ impl BoaEngine {
     }
 }
 
-#[expect(clippy::unnecessary_wraps)]
+#[expect(clippy::unnecessary_wraps, reason = "will return errors once bindings are added")]
 fn register_host_api(_context: &mut Context, _host: Rc<RefCell<HostContext>>) -> Result<()> {
     // Phase 1 TODO: Register global `jog` object with:
     // - jog.out(text, opts?)

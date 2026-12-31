@@ -20,7 +20,7 @@ enum State {
 ///
 /// # Errors
 /// Returns parse, checksum, or JavaScript evaluation errors with file and line context.
-#[expect(clippy::too_many_lines)]
+#[expect(clippy::too_many_lines, reason = "3-state marker parser reads best inline")]
 pub fn process_str<E, F>(
     input: &str,
     filename: &str,

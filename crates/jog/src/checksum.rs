@@ -1,5 +1,6 @@
 use std::fmt::Write;
 
+use memchr::memmem::Finder;
 use sha2::{Digest, Sha256};
 
 /// Length of the hex checksum prefix embedded in `[[[end]]] (sum: ...)`.
@@ -13,9 +14,10 @@ const SUM_PREFIX: &str = "(sum: ";
 pub fn compute(content: &str) -> String {
     let mut hasher = Sha256::new();
     let bytes = content.as_bytes();
+    let finder = Finder::new(b"\r\n");
     let mut start = 0;
 
-    while let Some(rel) = bytes[start..].windows(2).position(|w| w == b"\r\n") {
+    while let Some(rel) = finder.find(&bytes[start..]) {
         let crlf_pos = start + rel;
         hasher.update(&bytes[start..crlf_pos]);
         hasher.update(b"\n");
