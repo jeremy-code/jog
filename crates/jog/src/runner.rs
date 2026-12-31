@@ -56,14 +56,16 @@ pub fn run(options: &JogOptions) -> Result<RunOutcome> {
             .collect::<Result<Vec<_>>>()?
     };
 
+    if !options.check {
+        return Ok(RunOutcome::default());
+    }
+
     let mut drifted_files: Vec<PathBuf> =
         results.into_iter().filter_map(|(path, changed)| changed.then_some(path)).collect();
     drifted_files.sort();
 
-    if options.check && !drifted_files.is_empty() {
-        for path in &drifted_files {
-            eprintln!("jog: {} is out of date", path.display());
-        }
+    for path in &drifted_files {
+        eprintln!("jog: {} is out of date", path.display());
     }
 
     Ok(RunOutcome { drifted_files })
