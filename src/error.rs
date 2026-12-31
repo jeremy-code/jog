@@ -57,7 +57,6 @@ pub enum JogError {
 
 impl JogError {
     /// Maps an error to a process exit code.
-    #[must_use]
     pub const fn exit_code(&self) -> ExitCode {
         ExitCode::FAILURE
     }

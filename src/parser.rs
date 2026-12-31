@@ -20,6 +20,7 @@ enum State {
 ///
 /// # Errors
 /// Returns parse, checksum, or JavaScript evaluation errors with file and line context.
+#[expect(clippy::too_many_lines)]
 pub fn process_str<E, F>(
     input: &str,
     filename: &str,
@@ -61,7 +62,8 @@ where
                     }
 
                     let after_start = start_pos + options.markers.start.len();
-                    if let Some(rel_end) = line_body[after_start..].find(&options.markers.end_code) {
+                    if let Some(rel_end) = line_body[after_start..].find(&options.markers.end_code)
+                    {
                         let inline_code = &line_body[after_start..after_start + rel_end];
                         code_lines.push(inline_code);
                         state = State::InOutput;
@@ -110,19 +112,18 @@ where
                         }
                     }
 
-                    let eng = match engine.as_mut() {
-                        Some(existing) => existing,
-                        None => {
-                            let mut created = engine_factory()?;
-                            for (key, val) in &options.globals {
-                                created.set_global_string(key, val)?;
-                            }
-                            if let Some(ref prologue) = options.prologue {
-                                created.eval(prologue, "<prologue>", 1)?;
-                                let _ = created.take_output();
-                            }
-                            engine.insert(created)
+                    let eng = if let Some(existing) = engine.as_mut() {
+                        existing
+                    } else {
+                        let mut created = engine_factory()?;
+                        for (key, val) in &options.globals {
+                            created.set_global_string(key, val)?;
                         }
+                        if let Some(ref prologue) = options.prologue {
+                            created.eval(prologue, "<prologue>", 1)?;
+                            let _ = created.take_output();
+                        }
+                        engine.insert(created)
                     };
 
                     let normalized_code = normalize_code_lines(&code_lines);
@@ -189,21 +190,17 @@ fn normalize_code_lines(lines: &[&str]) -> String {
 }
 
 fn detect_line_ending(input: &str) -> &'static str {
-    if input.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    }
+    if input.contains("\r\n") { "\r\n" } else { "\n" }
 }
 
 fn split_eol(line: &str) -> (&str, &str) {
-    if let Some(body) = line.strip_suffix("\r\n") {
-        (body, "\r\n")
-    } else if let Some(body) = line.strip_suffix('\n') {
-        (body, "\n")
-    } else {
-        (line, "")
-    }
+    line.strip_suffix("\r\n").map_or_else(
+        || {
+            line.strip_suffix('\n')
+                .map_or((line, ""), |body| (body, "\n"))
+        },
+        |body| (body, "\r\n"),
+    )
 }
 
 fn apply_line_ending(text: &str, eol: &str) -> String {

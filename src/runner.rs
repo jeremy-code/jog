@@ -19,7 +19,6 @@ pub struct RunOutcome {
 }
 
 impl RunOutcome {
-    #[must_use]
     pub fn exit_code(&self) -> ExitCode {
         if self.drifted_files.is_empty() {
             ExitCode::SUCCESS
@@ -195,13 +194,15 @@ fn atomic_write(path: &Path, contents: &str) -> Result<()> {
 }
 
 fn write_output(contents: &str, output_path: Option<&Path>) -> Result<()> {
-    match output_path {
-        Some(path) => atomic_write(path, contents),
-        None => io::stdout()
-            .write_all(contents.as_bytes())
-            .map_err(|source| JogError::Io {
-                path: PathBuf::from("<stdout>"),
-                source,
-            }),
-    }
+    output_path.map_or_else(
+        || {
+            io::stdout()
+                .write_all(contents.as_bytes())
+                .map_err(|source| JogError::Io {
+                    path: PathBuf::from("<stdout>"),
+                    source,
+                })
+        },
+        |path| atomic_write(path, contents),
+    )
 }

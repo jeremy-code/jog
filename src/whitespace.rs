@@ -1,4 +1,4 @@
-/// Port of `cogapp/whiteutils.py` for whitespace and comment-prefix normalization.
+//! Port of `cogapp/whiteutils.py` for whitespace and comment-prefix normalization.
 
 /// Returns the longest common leading whitespace prefix across all non-blank lines.
 #[must_use]
@@ -15,10 +15,7 @@ pub fn common_whitespace_prefix<'a>(lines: &[&'a str]) -> &'a str {
             .count();
         let ws = &line[..ws_len];
 
-        prefix = Some(match prefix {
-            None => ws,
-            Some(current) => shared_prefix(current, ws),
-        });
+        prefix = Some(prefix.map_or(ws, |current| shared_prefix(current, ws)));
     }
 
     prefix.unwrap_or("")
@@ -34,10 +31,7 @@ pub fn common_prefix<'a>(lines: &[&'a str]) -> &'a str {
         if line.trim().is_empty() {
             continue;
         }
-        prefix = Some(match prefix {
-            None => line,
-            Some(current) => shared_prefix(current, line),
-        });
+        prefix = Some(prefix.map_or(line, |current| shared_prefix(current, line)));
     }
 
     prefix.unwrap_or("")

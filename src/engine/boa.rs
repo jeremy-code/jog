@@ -29,6 +29,7 @@ impl BoaEngine {
     }
 }
 
+#[expect(clippy::unnecessary_wraps)]
 fn register_host_api(_context: &mut Context, _host: Rc<RefCell<HostContext>>) -> Result<()> {
     // Phase 1 TODO: Register global `jog` object with:
     // - jog.out(text, opts?)
@@ -55,7 +56,7 @@ impl JsEngine for BoaEngine {
     }
 
     fn set_previous(&mut self, previous: &str) {
-        self.host.borrow_mut().previous = previous.to_owned();
+        previous.clone_into(&mut self.host.borrow_mut().previous);
     }
 
     fn eval(&mut self, code: &str, filename: &str, line_offset: usize) -> Result<()> {

@@ -50,8 +50,11 @@ impl Markers {
 }
 
 /// Resolved runtime configuration for `jog`.
-#[derive(Debug, Clone)]
-#[expect(clippy::struct_excessive_bools, reason = "Direct mapping of CLI behavior flags")]
+#[derive(Debug, Clone, Default)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Direct mapping of CLI behavior flags"
+)]
 pub struct JogOptions {
     pub files: Vec<PathBuf>,
     pub replace: bool,
@@ -63,23 +66,6 @@ pub struct JogOptions {
     pub markers: Markers,
     pub output: Option<PathBuf>,
     pub allow_outside_cwd: bool,
-}
-
-impl Default for JogOptions {
-    fn default() -> Self {
-        Self {
-            files: Vec::new(),
-            replace: false,
-            check: false,
-            checksum: false,
-            delete_code: false,
-            globals: BTreeMap::new(),
-            prologue: None,
-            markers: Markers::default(),
-            output: None,
-            allow_outside_cwd: false,
-        }
-    }
 }
 
 impl TryFrom<Cli> for JogOptions {
