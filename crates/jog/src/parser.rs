@@ -42,7 +42,9 @@ where
     let mut state = State::Outside;
     let mut engine: Option<E> = None;
 
+    let mut block_start_line: usize = 0;
     let mut code_start_line: usize = 0;
+    let mut comment_leader = "";
     let mut code_lines: Vec<&str> = Vec::new();
     let mut previous_output = String::new();
 
@@ -53,7 +55,8 @@ where
         match state {
             State::Outside => {
                 if let Some(start_pos) = line_body.find(&options.markers.start) {
-                    code_start_line = line_no;
+                    block_start_line = line_no;
+                    comment_leader = line_body[..start_pos].trim();
                     code_lines.clear();
                     previous_output.clear();
 
@@ -64,10 +67,12 @@ where
                     let after_start = start_pos + options.markers.start.len();
                     if let Some(rel_end) = line_body[after_start..].find(&options.markers.end_code)
                     {
+                        code_start_line = line_no;
                         let inline_code = &line_body[after_start..after_start + rel_end];
                         code_lines.push(inline_code);
                         state = State::InOutput;
                     } else {
+                        code_start_line = line_no + 1;
                         state = State::InCode;
                     }
                 } else {
@@ -126,7 +131,7 @@ where
                         engine.insert(created)
                     };
 
-                    let normalized_code = normalize_code_lines(&code_lines);
+                    let normalized_code = normalize_code_lines(&code_lines, comment_leader);
                     eng.set_previous(&previous_output);
                     eng.eval(&normalized_code, filename, code_start_line)?;
 
@@ -136,7 +141,11 @@ where
                     if !options.delete_code {
                         if options.checksum {
                             let new_sum = checksum::compute(&generated);
-                            output.push_str(&checksum::format_end_line(line_body, &new_sum));
+                            output.push_str(&checksum::format_end_line(
+                                line_body,
+                                &options.markers.end_out,
+                                &new_sum,
+                            ));
                             output.push_str(eol);
                         } else {
                             output.push_str(raw_line);
@@ -157,7 +166,7 @@ where
         State::Outside => Ok(output),
         State::InCode => Err(JogError::Parse {
             file: filename.to_owned(),
-            line: code_start_line,
+            line: block_start_line,
             message: format!(
                 "unterminated generator block (missing `{}`)",
                 options.markers.end_code
@@ -165,23 +174,54 @@ where
         }),
         State::InOutput => Err(JogError::Parse {
             file: filename.to_owned(),
-            line: code_start_line,
+            line: block_start_line,
             message: format!("unterminated output block (missing `{}`)", options.markers.end_out),
         }),
     }
 }
 
-fn normalize_code_lines(lines: &[&str]) -> String {
-    let prefix = whitespace::common_whitespace_prefix(lines);
+fn normalize_code_lines(lines: &[&str], comment_leader: &str) -> String {
+    let ws_prefix = whitespace::common_whitespace_prefix(lines);
+    let mut stripped: Vec<&str> =
+        lines
+            .iter()
+            .map(|&line| {
+                if line.trim().is_empty() {
+                    ""
+                } else {
+                    line.strip_prefix(ws_prefix).unwrap_or(line)
+                }
+            })
+            .collect();
+
+    // If the opening marker was preceded by a comment leader (e.g. `//`, `#`, `--`, or `/*` -> `*`)
+    // and every non-blank code line starts with that leader, strip it and re-dedent.
+    let candidate = if comment_leader == "/*" { "*" } else { comment_leader };
+    if !candidate.is_empty()
+        && stripped.iter().any(|l| !l.is_empty())
+        && stripped.iter().filter(|l| !l.is_empty()).all(|l| l.starts_with(candidate))
+    {
+        for line in &mut stripped {
+            if let Some(rest) = line.strip_prefix(candidate) {
+                *line = rest;
+            }
+        }
+        let inner_ws = whitespace::common_whitespace_prefix(&stripped);
+        for line in &mut stripped {
+            if !line.trim().is_empty() {
+                *line = line.strip_prefix(inner_ws).unwrap_or(line);
+            }
+        }
+    }
+
     let mut out = String::new();
-    for (idx, &line) in lines.iter().enumerate() {
+    for (idx, &line) in stripped.iter().enumerate() {
         if idx > 0 {
             out.push('\n');
         }
-        if line.trim().is_empty() {
-            continue;
+        if !line.trim().is_empty() {
+            out.push_str(line);
         }
-        out.push_str(line.strip_prefix(prefix).unwrap_or(line));
     }
     out
 }
@@ -206,9 +246,13 @@ fn apply_line_ending(text: &str, eol: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::process_str;
     use crate::engine::JsEngine;
-    use crate::error::Result;
+    use crate::engine::boa::BoaEngine;
+    use crate::error::{JogError, Result};
+    use crate::host_api::HostContext;
     use crate::options::JogOptions;
 
     struct MockEngine {
@@ -231,6 +275,10 @@ mod tests {
         fn take_output(&mut self) -> String {
             self.next_output.clone()
         }
+    }
+
+    fn boa_for(file: &str) -> Result<BoaEngine> {
+        BoaEngine::new(HostContext::new(file, file, PathBuf::from("."), None))
     }
 
     #[test]
@@ -256,11 +304,72 @@ mod tests {
         let opts = JogOptions::default();
         let input = "// [[[jog\n// jog.outl('new');\n// ]]]\nold\n// [[[end]]]\n";
 
-        let result = process_str(input, "demo.rs", &opts, || {
-            Ok(MockEngine { next_output: "new\n".to_owned(), eval_count: 0 })
-        })
-        .expect("block processing should succeed");
+        let result = process_str(input, "demo.rs", &opts, || boa_for("demo.rs"))
+            .expect("block processing should succeed");
 
         assert_eq!(result, "// [[[jog\n// jog.outl('new');\n// ]]]\nnew\n// [[[end]]]\n");
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "test fixtures should not fail")]
+    fn strips_hash_and_block_comment_prefixes() {
+        let opts = JogOptions::default();
+
+        let py_input = "\
+# [[[jog
+# for (const k of ['a', 'b']) {
+#   jog.outl(`${k} = 1`);
+# }
+# ]]]
+# [[[end]]]
+";
+        let py_out = process_str(py_input, "gen.py", &opts, || boa_for("gen.py"))
+            .expect("python comment block should succeed");
+        assert!(py_out.contains("a = 1\nb = 1\n# [[[end]]]\n"));
+
+        let c_input = "\
+/* [[[jog
+ * jog.outl('int x = 42;');
+ * ]]] */
+/* [[[end]]] */
+";
+        let c_out = process_str(c_input, "gen.c", &opts, || boa_for("gen.c"))
+            .expect("C block comment should succeed");
+        assert!(c_out.contains("int x = 42;\n/* [[[end]]] */\n"));
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "test fixtures should not fail")]
+    fn checksum_stays_inside_html_comment() {
+        let opts = JogOptions { checksum: true, ..JogOptions::default() };
+        let input = "<!-- [[[jog\njog.outl('ok');\n]]] -->\n<!-- [[[end]]] -->\n";
+
+        let output = process_str(input, "README.md", &opts, || boa_for("README.md"))
+            .expect("checksummed html comment should succeed");
+
+        assert!(output.contains("ok\n<!-- [[[end]]] (sum: "));
+        assert!(output.ends_with(") -->\n"));
+
+        // Running a second time with the generated checksum should verify cleanly.
+        let second = process_str(&output, "README.md", &opts, || boa_for("README.md"))
+            .expect("re-running with valid checksum should succeed");
+        assert_eq!(second, output);
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "test expects UserError with accurate line number")]
+    fn multiline_block_reports_first_code_line() {
+        let opts = JogOptions::default();
+        let input = "header\n// [[[jog\n// jog.error('bad');\n// ]]]\n// [[[end]]]\n";
+
+        let err = process_str(input, "demo.rs", &opts, || boa_for("demo.rs"))
+            .expect_err("jog.error should fail");
+        match err {
+            JogError::UserError { line, message, .. } => {
+                assert_eq!(line, 3);
+                assert_eq!(message, "bad");
+            }
+            other => panic!("expected UserError, got {other:?}"),
+        }
     }
 }

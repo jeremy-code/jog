@@ -295,7 +295,7 @@ mod tests {
             )
             .expect("eval should succeed");
 
-        assert_eq!(engine.take_output(), "hello world\n\na\nb  trimmed  \n");
+        assert_eq!(engine.take_output(), "hello world\n\na\nb\n  trimmed  \n");
     }
 
     #[test]

@@ -39,7 +39,11 @@ pub fn common_prefix<'a>(lines: &[&'a str]) -> &'a str {
 pub fn dedent(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let prefix = common_whitespace_prefix(&lines);
-    reindent_lines(&lines, prefix, "")
+    let mut out = reindent_lines(&lines, prefix, "");
+    if text.ends_with('\n') && !lines.is_empty() {
+        out.push('\n');
+    }
+    out
 }
 
 /// Strips `old_prefix` (when present) from each line and prepends `new_indent` to non-blank lines.
@@ -47,7 +51,11 @@ pub fn dedent(text: &str) -> String {
 pub fn reindent_block(text: &str, new_indent: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
     let prefix = common_whitespace_prefix(&lines);
-    reindent_lines(&lines, prefix, new_indent)
+    let mut out = reindent_lines(&lines, prefix, new_indent);
+    if text.ends_with('\n') && !lines.is_empty() {
+        out.push('\n');
+    }
+    out
 }
 
 /// Removes leading and trailing blank lines from `text`.
@@ -101,6 +109,7 @@ mod tests {
     #[test]
     fn dedents_uniform_indentation() {
         assert_eq!(dedent("    const x = 1;\n\n    jog.outl(x);"), "const x = 1;\n\njog.outl(x);");
+        assert_eq!(dedent("    a\n    b\n"), "a\nb\n");
     }
 
     #[test]

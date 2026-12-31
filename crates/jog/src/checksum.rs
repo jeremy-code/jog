@@ -47,8 +47,11 @@ pub fn parse_from_end_line(line: &str) -> Option<&str> {
 }
 
 /// Formats an `[[[end]]]` line (without its trailing newline) with an updated `(sum: <hash>)` token.
+///
+/// Inserts the token immediately after `end_marker` so closing comment delimiters
+/// (such as `-->` or `*/`) remain intact.
 #[must_use]
-pub fn format_end_line(line_without_eol: &str, checksum: &str) -> String {
+pub fn format_end_line(line_without_eol: &str, end_marker: &str, checksum: &str) -> String {
     if let Some(start) = line_without_eol.find(SUM_PREFIX)
         && let Some(rel_end) = line_without_eol[start + SUM_PREFIX.len()..].find(')')
     {
@@ -58,6 +61,18 @@ pub fn format_end_line(line_without_eol: &str, checksum: &str) -> String {
         out.push_str(&line_without_eol[..token_start]);
         out.push_str(checksum);
         out.push_str(&line_without_eol[token_end..]);
+        return out;
+    }
+
+    if let Some(marker_pos) = line_without_eol.find(end_marker) {
+        let insert_at = marker_pos + end_marker.len();
+        let mut out =
+            String::with_capacity(line_without_eol.len() + SUM_PREFIX.len() + CHECKSUM_HEX_LEN + 2);
+        out.push_str(&line_without_eol[..insert_at]);
+        out.push_str(" (sum: ");
+        out.push_str(checksum);
+        out.push(')');
+        out.push_str(&line_without_eol[insert_at..]);
         return out;
     }
 
@@ -80,7 +95,25 @@ mod tests {
     fn parse_and_format_end_line() {
         let line = "// [[[end]]] (sum: deadbeef01)";
         assert_eq!(parse_from_end_line(line), Some("deadbeef01"));
-        assert_eq!(format_end_line(line, "0123456789"), "// [[[end]]] (sum: 0123456789)");
-        assert_eq!(format_end_line("// [[[end]]]", "0123456789"), "// [[[end]]] (sum: 0123456789)");
+        assert_eq!(
+            format_end_line(line, "[[[end]]]", "0123456789"),
+            "// [[[end]]] (sum: 0123456789)"
+        );
+        assert_eq!(
+            format_end_line("// [[[end]]]", "[[[end]]]", "0123456789"),
+            "// [[[end]]] (sum: 0123456789)"
+        );
+        assert_eq!(
+            format_end_line("<!-- [[[end]]] -->", "[[[end]]]", "0123456789"),
+            "<!-- [[[end]]] (sum: 0123456789) -->"
+        );
+        assert_eq!(
+            format_end_line("<!-- [[[end]]] (sum: deadbeef01) -->", "[[[end]]]", "0123456789"),
+            "<!-- [[[end]]] (sum: 0123456789) -->"
+        );
+        assert_eq!(
+            format_end_line("/* [[[end]]] */", "[[[end]]]", "0123456789"),
+            "/* [[[end]]] (sum: 0123456789) */"
+        );
     }
 }
