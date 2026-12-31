@@ -100,8 +100,12 @@ fn run_stdin(options: &JogOptions) -> Result<RunOutcome> {
         .map_err(|source| JogError::Io { path: PathBuf::from("."), source })?;
     let sandbox_root = (!options.allow_outside_cwd).then(|| cwd.clone());
 
+    let out_file = options
+        .output
+        .as_ref()
+        .map_or_else(|| "<stdout>".to_owned(), |path| path.display().to_string());
     let rendered = parser::process_str(&input, "<stdin>", options, || {
-        let host = HostContext::new("<stdin>", "<stdout>", cwd.clone(), sandbox_root.clone());
+        let host = HostContext::new("<stdin>", out_file.clone(), cwd.clone(), sandbox_root.clone());
         BoaEngine::new(host)
     })?;
 
@@ -137,10 +141,17 @@ fn process_file(
     let filename = path.display().to_string();
     let base_dir = path.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
 
+    let out_file = options.output.as_ref().map_or_else(
+        || {
+            if options.replace || options.check { filename.clone() } else { "<stdout>".to_owned() }
+        },
+        |out_path| out_path.display().to_string(),
+    );
+
     let rendered = parser::process_str(input, &filename, options, || {
         let host = HostContext::new(
             filename.clone(),
-            filename.clone(),
+            out_file.clone(),
             base_dir.clone(),
             sandbox_root.map(Path::to_path_buf),
         );

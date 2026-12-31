@@ -355,3 +355,31 @@ fn recursive_scan_deduplicates_inputs_and_rejects_output_flag() {
         .failure()
         .stderr(predicate::str::contains("cannot be used with directory inputs"));
 }
+
+#[test]
+#[expect(clippy::expect_used, reason = "test fixtures should not fail")]
+fn out_file_reflects_stdout_output_flag_replace_and_check() {
+    let dir = tempdir().expect("create tempdir");
+    let in_path = dir.path().join("in.md");
+    let out_path = dir.path().join("out.md");
+
+    let tpl = "<!-- [[[jog jog.outl(jog.outFile); ]]] -->\n<!-- [[[end]]] -->\n";
+    fs::write(&in_path, tpl).expect("write input");
+
+    // Default stdout mode reports <stdout>.
+    jog_cmd().arg(&in_path).assert().success().stdout(predicate::str::contains("<stdout>\n"));
+
+    // -o mode reports the output file path (both for file input and stdin).
+    let out_str = out_path.to_str().expect("utf8 out path");
+    jog_cmd().args(["-o", out_str]).arg(&in_path).assert().success();
+    assert!(fs::read_to_string(&out_path).expect("read out").contains(out_str));
+
+    jog_cmd().args(["-o", out_str]).write_stdin(tpl).assert().success();
+    assert!(fs::read_to_string(&out_path).expect("read stdin out").contains(out_str));
+
+    // -r writes the in-place path, and --check agrees with it without false drift.
+    let in_str = in_path.to_str().expect("utf8 in path");
+    jog_cmd().arg("-r").arg(&in_path).assert().success();
+    assert!(fs::read_to_string(&in_path).expect("read replaced").contains(in_str));
+    jog_cmd().arg("--check").arg(&in_path).assert().success();
+}

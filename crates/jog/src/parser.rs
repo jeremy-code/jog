@@ -135,7 +135,10 @@ where
                     eng.set_previous(&previous_output);
                     eng.eval(&normalized_code, filename, code_start_line)?;
 
-                    let generated = apply_line_ending(&eng.take_output(), line_ending);
+                    let mut generated = apply_line_ending(&eng.take_output(), line_ending);
+                    if !options.delete_code && !generated.is_empty() && !generated.ends_with('\n') {
+                        generated.push_str(line_ending);
+                    }
                     output.push_str(&generated);
 
                     if !options.delete_code {
@@ -371,5 +374,21 @@ mod tests {
             }
             other => panic!("expected UserError, got {other:?}"),
         }
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "test fixtures should not fail")]
+    fn non_newline_out_terminates_before_end_marker() {
+        let opts = JogOptions { checksum: true, ..JogOptions::default() };
+        let input = "// [[[jog\n// jog.out('no trailing newline');\n// ]]]\n// [[[end]]]\n";
+
+        let first = process_str(input, "demo.rs", &opts, || boa_for("demo.rs"))
+            .expect("first run should succeed");
+        assert!(first.contains("no trailing newline\n// [[[end]]] (sum: "));
+
+        // Second run must verify the checksum and remain idempotent.
+        let second = process_str(&first, "demo.rs", &opts, || boa_for("demo.rs"))
+            .expect("second run should verify checksum cleanly");
+        assert_eq!(second, first);
     }
 }
