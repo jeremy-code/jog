@@ -19,6 +19,7 @@ pub struct RunOutcome {
 }
 
 impl RunOutcome {
+    #[must_use]
     pub fn exit_code(&self) -> ExitCode {
         if self.drifted_files.is_empty() {
             ExitCode::SUCCESS

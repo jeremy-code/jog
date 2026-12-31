@@ -234,6 +234,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::expect_used, reason = "test fixtures should not fail")]
     fn fast_path_skips_files_without_markers() {
         let mut called = false;
         let opts = JogOptions::default();
@@ -250,6 +251,7 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::expect_used, reason = "test fixtures should not fail")]
     fn replaces_output_between_markers() {
         let opts = JogOptions::default();
         let input = "// [[[jog\n// jog.outl('new');\n// ]]]\nold\n// [[[end]]]\n";
