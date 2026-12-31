@@ -96,23 +96,20 @@ fn shared_prefix<'a>(a: &'a str, b: &str) -> &'a str {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{dedent, reindent_block, trim_blank_lines};
 
     #[test]
     fn dedents_uniform_indentation() {
-        let input = "    const x = 1;\n\n    jog.outl(x);";
-        assert_eq!(dedent(input), "const x = 1;\n\njog.outl(x);");
+        assert_eq!(dedent("    const x = 1;\n\n    jog.outl(x);"), "const x = 1;\n\njog.outl(x);");
     }
 
     #[test]
     fn reindents_with_target_prefix() {
-        let input = "    a\n      b";
-        assert_eq!(reindent_block(input, "  "), "  a\n    b");
+        assert_eq!(reindent_block("    a\n      b", "  "), "  a\n    b");
     }
 
     #[test]
     fn trims_surrounding_blank_lines() {
-        let input = "\n   \nhello\nworld\n\n";
-        assert_eq!(trim_blank_lines(input), "hello\nworld\n");
+        assert_eq!(trim_blank_lines("\n   \nhello\nworld\n\n"), "hello\nworld\n");
     }
 }

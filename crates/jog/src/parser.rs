@@ -206,7 +206,10 @@ fn apply_line_ending(text: &str, eol: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::process_str;
+    use crate::engine::JsEngine;
+    use crate::error::Result;
+    use crate::options::JogOptions;
 
     struct MockEngine {
         next_output: String,

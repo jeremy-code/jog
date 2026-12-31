@@ -1,3 +1,5 @@
+use std::fmt::Write;
+
 use sha2::{Digest, Sha256};
 
 /// Length of the hex checksum prefix embedded in `[[[end]]] (sum: ...)`.
@@ -12,24 +14,18 @@ pub fn compute(content: &str) -> String {
     let mut hasher = Sha256::new();
     let bytes = content.as_bytes();
     let mut start = 0;
-    let mut idx = 0;
 
-    while idx + 1 < bytes.len() {
-        if bytes[idx] == b'\r' && bytes[idx + 1] == b'\n' {
-            hasher.update(&bytes[start..idx]);
-            hasher.update(b"\n");
-            idx += 2;
-            start = idx;
-        } else {
-            idx += 1;
-        }
+    while let Some(rel) = bytes[start..].windows(2).position(|w| w == b"\r\n") {
+        let crlf_pos = start + rel;
+        hasher.update(&bytes[start..crlf_pos]);
+        hasher.update(b"\n");
+        start = crlf_pos + 2;
     }
     hasher.update(&bytes[start..]);
 
     let digest = hasher.finalize();
     let mut hex = String::with_capacity(CHECKSUM_HEX_LEN);
-    for byte in &digest[..CHECKSUM_HEX_LEN / 2] {
-        use std::fmt::Write as _;
+    for &byte in &digest[..CHECKSUM_HEX_LEN / 2] {
         let _ = write!(&mut hex, "{byte:02x}");
     }
     hex
@@ -68,7 +64,7 @@ pub fn format_end_line(line_without_eol: &str, checksum: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{CHECKSUM_HEX_LEN, compute, format_end_line, parse_from_end_line};
 
     #[test]
     fn checksum_normalizes_crlf_and_lf() {
