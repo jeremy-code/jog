@@ -6,7 +6,7 @@ use crate::error::{JogError, Result};
 use crate::options::JogOptions;
 use crate::whitespace;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum State {
     Outside,
     InCode,

@@ -10,7 +10,7 @@ pub const DEFAULT_END_CODE_MARKER: &str = "]]]";
 pub const DEFAULT_END_OUT_MARKER: &str = "[[[end]]]";
 
 /// Delimiter tokens recognized by the marker parser.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Markers {
     pub start: String,
     pub end_code: String,
@@ -50,7 +50,7 @@ impl Markers {
 }
 
 /// Resolved runtime configuration for `jog`.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Debug, Default)]
 #[expect(clippy::struct_excessive_bools, reason = "Direct mapping of CLI behavior flags")]
 pub struct JogOptions {
     pub files: Vec<PathBuf>,

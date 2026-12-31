@@ -4,14 +4,14 @@ use crate::error::{JogError, Result};
 use crate::whitespace;
 
 /// Formatting options accepted by `jog.out(text, opts)` and `jog.outl(text, opts)`.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct OutOptions {
     pub dedent: bool,
     pub trim_blank_lines: bool,
 }
 
 /// Per-file host state exposed to JavaScript through the global `jog` object.
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 pub struct HostContext {
     pub in_file: String,
     pub out_file: String,
