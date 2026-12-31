@@ -39,10 +39,8 @@ pub fn run(options: &JogOptions) -> Result<RunOutcome> {
     }
 
     let targets = discover_files(&options.files)?;
-    let cwd = std::env::current_dir().map_err(|source| JogError::Io {
-        path: PathBuf::from("."),
-        source,
-    })?;
+    let cwd = std::env::current_dir()
+        .map_err(|source| JogError::Io { path: PathBuf::from("."), source })?;
     let sandbox_root = (!options.allow_outside_cwd).then_some(cwd);
 
     let results: Vec<(PathBuf, bool)> = if options.replace || options.check {
@@ -57,10 +55,8 @@ pub fn run(options: &JogOptions) -> Result<RunOutcome> {
             .collect::<Result<Vec<_>>>()?
     };
 
-    let mut drifted_files: Vec<PathBuf> = results
-        .into_iter()
-        .filter_map(|(path, changed)| changed.then_some(path))
-        .collect();
+    let mut drifted_files: Vec<PathBuf> =
+        results.into_iter().filter_map(|(path, changed)| changed.then_some(path)).collect();
     drifted_files.sort();
 
     if options.check && !drifted_files.is_empty() {
@@ -76,15 +72,10 @@ fn run_stdin(options: &JogOptions) -> Result<RunOutcome> {
     let mut input = String::new();
     io::stdin()
         .read_to_string(&mut input)
-        .map_err(|source| JogError::Io {
-            path: PathBuf::from("<stdin>"),
-            source,
-        })?;
+        .map_err(|source| JogError::Io { path: PathBuf::from("<stdin>"), source })?;
 
-    let cwd = std::env::current_dir().map_err(|source| JogError::Io {
-        path: PathBuf::from("."),
-        source,
-    })?;
+    let cwd = std::env::current_dir()
+        .map_err(|source| JogError::Io { path: PathBuf::from("."), source })?;
     let sandbox_root = (!options.allow_outside_cwd).then(|| cwd.clone());
 
     let rendered = parser::process_str(&input, "<stdin>", options, || {
@@ -93,14 +84,8 @@ fn run_stdin(options: &JogOptions) -> Result<RunOutcome> {
     })?;
 
     if options.check {
-        let drifted = if rendered == input {
-            Vec::new()
-        } else {
-            vec![PathBuf::from("<stdin>")]
-        };
-        return Ok(RunOutcome {
-            drifted_files: drifted,
-        });
+        let drifted = if rendered == input { Vec::new() } else { vec![PathBuf::from("<stdin>")] };
+        return Ok(RunOutcome { drifted_files: drifted });
     }
 
     write_output(&rendered, options.output.as_deref())?;
@@ -112,15 +97,11 @@ fn process_file(
     options: &JogOptions,
     sandbox_root: Option<&Path>,
 ) -> Result<(PathBuf, bool)> {
-    let input = std::fs::read_to_string(path).map_err(|source| JogError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let input = std::fs::read_to_string(path)
+        .map_err(|source| JogError::Io { path: path.to_path_buf(), source })?;
 
     let filename = path.display().to_string();
-    let base_dir = path
-        .parent()
-        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let base_dir = path.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
 
     let rendered = parser::process_str(&input, &filename, options, || {
         let host = HostContext::new(
@@ -177,19 +158,12 @@ fn discover_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
 
 fn atomic_write(path: &Path, contents: &str) -> Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|source| JogError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)
+        .map_err(|source| JogError::Io { path: path.to_path_buf(), source })?;
     tmp.write_all(contents.as_bytes())
-        .map_err(|source| JogError::Io {
-            path: path.to_path_buf(),
-            source,
-        })?;
-    tmp.persist(path).map_err(|err| JogError::Io {
-        path: path.to_path_buf(),
-        source: err.error,
-    })?;
+        .map_err(|source| JogError::Io { path: path.to_path_buf(), source })?;
+    tmp.persist(path)
+        .map_err(|err| JogError::Io { path: path.to_path_buf(), source: err.error })?;
     Ok(())
 }
 
@@ -198,10 +172,7 @@ fn write_output(contents: &str, output_path: Option<&Path>) -> Result<()> {
         || {
             io::stdout()
                 .write_all(contents.as_bytes())
-                .map_err(|source| JogError::Io {
-                    path: PathBuf::from("<stdout>"),
-                    source,
-                })
+                .map_err(|source| JogError::Io { path: PathBuf::from("<stdout>"), source })
         },
         |path| atomic_write(path, contents),
     )

@@ -67,14 +67,13 @@ impl JsEngine for BoaEngine {
         }
         padded.push_str(code);
 
-        self.context
-            .eval(boa_engine::Source::from_bytes(padded.as_bytes()))
-            .map(|_| ())
-            .map_err(|err| JogError::JsEval {
+        self.context.eval(boa_engine::Source::from_bytes(padded.as_bytes())).map(|_| ()).map_err(
+            |err| JogError::JsEval {
                 file: filename.to_owned(),
                 line: line_offset,
                 message: err.to_string(),
-            })
+            },
+        )
     }
 
     fn take_output(&mut self) -> String {

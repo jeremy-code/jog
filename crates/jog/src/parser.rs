@@ -166,10 +166,7 @@ where
         State::InOutput => Err(JogError::Parse {
             file: filename.to_owned(),
             line: code_start_line,
-            message: format!(
-                "unterminated output block (missing `{}`)",
-                options.markers.end_out
-            ),
+            message: format!("unterminated output block (missing `{}`)", options.markers.end_out),
         }),
     }
 }
@@ -195,10 +192,7 @@ fn detect_line_ending(input: &str) -> &'static str {
 
 fn split_eol(line: &str) -> (&str, &str) {
     line.strip_suffix("\r\n").map_or_else(
-        || {
-            line.strip_suffix('\n')
-                .map_or((line, ""), |body| (body, "\n"))
-        },
+        || line.strip_suffix('\n').map_or((line, ""), |body| (body, "\n")),
         |body| (body, "\r\n"),
     )
 }
@@ -244,10 +238,7 @@ mod tests {
 
         let result = process_str(input, "plain.txt", &opts, || {
             called = true;
-            Ok(MockEngine {
-                next_output: String::new(),
-                eval_count: 0,
-            })
+            Ok(MockEngine { next_output: String::new(), eval_count: 0 })
         })
         .expect("fast path should succeed");
 
@@ -261,16 +252,10 @@ mod tests {
         let input = "// [[[jog\n// jog.outl('new');\n// ]]]\nold\n// [[[end]]]\n";
 
         let result = process_str(input, "demo.rs", &opts, || {
-            Ok(MockEngine {
-                next_output: "new\n".to_owned(),
-                eval_count: 0,
-            })
+            Ok(MockEngine { next_output: "new\n".to_owned(), eval_count: 0 })
         })
         .expect("block processing should succeed");
 
-        assert_eq!(
-            result,
-            "// [[[jog\n// jog.outl('new');\n// ]]]\nnew\n// [[[end]]]\n"
-        );
+        assert_eq!(result, "// [[[jog\n// jog.outl('new');\n// ]]]\nnew\n// [[[end]]]\n");
     }
 }

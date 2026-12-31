@@ -9,10 +9,7 @@ pub fn common_whitespace_prefix<'a>(lines: &[&'a str]) -> &'a str {
         if line.trim().is_empty() {
             continue;
         }
-        let ws_len = line
-            .bytes()
-            .take_while(|b| *b == b' ' || *b == b'\t')
-            .count();
+        let ws_len = line.bytes().take_while(|b| *b == b' ' || *b == b'\t').count();
         let ws = &line[..ws_len];
 
         prefix = Some(prefix.map_or(ws, |current| shared_prefix(current, ws)));
@@ -57,14 +54,8 @@ pub fn reindent_block(text: &str, new_indent: &str) -> String {
 #[must_use]
 pub fn trim_blank_lines(text: &str) -> String {
     let lines: Vec<&str> = text.lines().collect();
-    let start = lines
-        .iter()
-        .position(|line| !line.trim().is_empty())
-        .unwrap_or(lines.len());
-    let end = lines
-        .iter()
-        .rposition(|line| !line.trim().is_empty())
-        .map_or(start, |idx| idx + 1);
+    let start = lines.iter().position(|line| !line.trim().is_empty()).unwrap_or(lines.len());
+    let end = lines.iter().rposition(|line| !line.trim().is_empty()).map_or(start, |idx| idx + 1);
 
     if start >= end {
         return String::new();

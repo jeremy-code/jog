@@ -51,10 +51,7 @@ impl Markers {
 
 /// Resolved runtime configuration for `jog`.
 #[derive(Debug, Clone, Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "Direct mapping of CLI behavior flags"
-)]
+#[expect(clippy::struct_excessive_bools, reason = "Direct mapping of CLI behavior flags")]
 pub struct JogOptions {
     pub files: Vec<PathBuf>,
     pub replace: bool,
@@ -80,9 +77,7 @@ impl TryFrom<Cli> for JogOptions {
         let mut globals = BTreeMap::new();
         for entry in cli.globals {
             let Some((key, value)) = entry.split_once('=') else {
-                return Err(JogError::InvalidOption(format!(
-                    "-D expects NAME=VAL, got `{entry}`"
-                )));
+                return Err(JogError::InvalidOption(format!("-D expects NAME=VAL, got `{entry}`")));
             };
             if key.is_empty() {
                 return Err(JogError::InvalidOption(format!(

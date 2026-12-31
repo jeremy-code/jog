@@ -42,11 +42,7 @@ impl HostContext {
 
     /// Appends `text` to the current block's output buffer.
     pub fn out(&mut self, text: &str, opts: OutOptions) {
-        let mut formatted = if opts.dedent {
-            whitespace::dedent(text)
-        } else {
-            text.to_owned()
-        };
+        let mut formatted = if opts.dedent { whitespace::dedent(text) } else { text.to_owned() };
 
         if opts.trim_blank_lines {
             formatted = whitespace::trim_blank_lines(&formatted);
@@ -78,25 +74,19 @@ impl HostContext {
             self.base_dir.join(rel_or_abs)
         };
 
-        let canonical = std::fs::canonicalize(&candidate).map_err(|source| JogError::Io {
-            path: candidate.clone(),
-            source,
-        })?;
+        let canonical = std::fs::canonicalize(&candidate)
+            .map_err(|source| JogError::Io { path: candidate.clone(), source })?;
 
         if let Some(ref root) = self.sandbox_root {
-            let canonical_root = std::fs::canonicalize(root).map_err(|source| JogError::Io {
-                path: root.clone(),
-                source,
-            })?;
+            let canonical_root = std::fs::canonicalize(root)
+                .map_err(|source| JogError::Io { path: root.clone(), source })?;
             if !canonical.starts_with(&canonical_root) {
                 return Err(JogError::SandboxViolation(canonical));
             }
         }
 
-        std::fs::read_to_string(&canonical).map_err(|source| JogError::Io {
-            path: canonical,
-            source,
-        })
+        std::fs::read_to_string(&canonical)
+            .map_err(|source| JogError::Io { path: canonical, source })
     }
 
     /// Reads and parses a JSON file via [`Self::read_file`].

@@ -82,13 +82,7 @@ mod tests {
     fn parse_and_format_end_line() {
         let line = "// [[[end]]] (sum: deadbeef01)";
         assert_eq!(parse_from_end_line(line), Some("deadbeef01"));
-        assert_eq!(
-            format_end_line(line, "0123456789"),
-            "// [[[end]]] (sum: 0123456789)"
-        );
-        assert_eq!(
-            format_end_line("// [[[end]]]", "0123456789"),
-            "// [[[end]]] (sum: 0123456789)"
-        );
+        assert_eq!(format_end_line(line, "0123456789"), "// [[[end]]] (sum: 0123456789)");
+        assert_eq!(format_end_line("// [[[end]]]", "0123456789"), "// [[[end]]] (sum: 0123456789)");
     }
 }
