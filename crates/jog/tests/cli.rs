@@ -242,3 +242,116 @@ custom
         .success()
         .stdout(expected);
 }
+
+#[test]
+#[expect(clippy::expect_used, reason = "test fixtures should not fail")]
+fn recursive_directory_scan_respects_gitignore_and_skips_binaries() {
+    let dir = tempdir().expect("create tempdir");
+
+    // Create a `.git` directory so `ignore` recognizes `.gitignore` rules.
+    fs::create_dir(dir.path().join(".git")).expect("create .git dir");
+    fs::write(dir.path().join(".gitignore"), "ignored.md\nignored_dir/\n")
+        .expect("write .gitignore");
+
+    let nested = dir.path().join("sub/nested");
+    fs::create_dir_all(&nested).expect("create nested dir");
+    let ignored_dir = dir.path().join("ignored_dir");
+    fs::create_dir(&ignored_dir).expect("create ignored dir");
+
+    let tracked = nested.join("tracked.md");
+    let ignored_file = dir.path().join("ignored.md");
+    let ignored_nested = ignored_dir.join("skip.md");
+    let binary_file = dir.path().join("asset.bin");
+    let plain_file = dir.path().join("plain.txt");
+
+    let stale = "<!-- [[[jog jog.outl('fresh'); ]]] -->\nstale\n<!-- [[[end]]] -->\n";
+    let fresh = "<!-- [[[jog jog.outl('fresh'); ]]] -->\nfresh\n<!-- [[[end]]] -->\n";
+
+    fs::write(&tracked, stale).expect("write tracked");
+    fs::write(&ignored_file, stale).expect("write ignored file");
+    fs::write(&ignored_nested, stale).expect("write ignored nested");
+    fs::write(&binary_file, [0x00, 0xff, 0xfe, 0x80]).expect("write binary");
+    fs::write(&plain_file, "no markers here\n").expect("write plain");
+
+    // --check reports only the tracked file and ignores binary/gitignored files.
+    jog_cmd()
+        .arg("--check")
+        .arg(dir.path())
+        .assert()
+        .code(5)
+        .stderr(predicate::str::contains("tracked.md"))
+        .stderr(predicate::str::contains("ignored.md").not())
+        .stderr(predicate::str::contains("skip.md").not());
+
+    // -r updates only the tracked file; ignored and binary files remain untouched.
+    jog_cmd().arg("-r").arg(dir.path()).assert().success();
+    assert_eq!(fs::read_to_string(&tracked).expect("read tracked"), fresh);
+    assert_eq!(fs::read_to_string(&ignored_file).expect("read ignored"), stale);
+    assert_eq!(fs::read_to_string(&ignored_nested).expect("read ignored nested"), stale);
+    assert_eq!(fs::read(&binary_file).expect("read binary"), vec![0x00, 0xff, 0xfe, 0x80]);
+
+    // --check now passes cleanly.
+    jog_cmd().arg("--check").arg(dir.path()).assert().success();
+}
+
+#[test]
+#[expect(clippy::expect_used, reason = "test fixtures should not fail")]
+fn recursive_scan_hidden_and_no_ignore_flags() {
+    let dir = tempdir().expect("create tempdir");
+
+    fs::create_dir(dir.path().join(".git")).expect("create .git dir");
+    fs::write(dir.path().join(".gitignore"), "ignored.md\n").expect("write .gitignore");
+
+    let hidden_dir = dir.path().join(".github");
+    fs::create_dir(&hidden_dir).expect("create .github dir");
+
+    let hidden_file = hidden_dir.join("workflow.yml");
+    let git_internal = dir.path().join(".git/config");
+    let ignored_file = dir.path().join("ignored.md");
+
+    let stale = "# [[[jog jog.outl('ok'); ]]]\nstale\n# [[[end]]]\n";
+    let fresh = "# [[[jog jog.outl('ok'); ]]]\nok\n# [[[end]]]\n";
+
+    fs::write(&hidden_file, stale).expect("write hidden file");
+    fs::write(&git_internal, stale).expect("write .git/config");
+    fs::write(&ignored_file, stale).expect("write ignored file");
+
+    // Default scan skips both hidden and gitignored files.
+    jog_cmd().arg("--check").arg(dir.path()).assert().success();
+
+    // --hidden picks up `.github/workflow.yml` while still skipping `.git/config`.
+    jog_cmd().args(["-r", "--hidden"]).arg(dir.path()).assert().success();
+    assert_eq!(fs::read_to_string(&hidden_file).expect("read hidden"), fresh);
+    assert_eq!(fs::read_to_string(&git_internal).expect("read .git/config"), stale);
+    assert_eq!(fs::read_to_string(&ignored_file).expect("read ignored"), stale);
+
+    // --no-ignore picks up `ignored.md`.
+    jog_cmd().args(["-r", "--no-ignore"]).arg(dir.path()).assert().success();
+    assert_eq!(fs::read_to_string(&ignored_file).expect("read ignored after"), fresh);
+}
+
+#[test]
+#[expect(clippy::expect_used, reason = "test fixtures should not fail")]
+fn recursive_scan_deduplicates_inputs_and_rejects_output_flag() {
+    let dir = tempdir().expect("create tempdir");
+    let file_path = dir.path().join("a.md");
+    fs::write(&file_path, "<!-- [[[jog jog.outl('hi'); ]]] -->\n<!-- [[[end]]] -->\n")
+        .expect("write file");
+
+    // Passing both the directory and a file inside it only emits stdout once.
+    jog_cmd()
+        .arg(dir.path())
+        .arg(&file_path)
+        .assert()
+        .success()
+        .stdout("<!-- [[[jog jog.outl('hi'); ]]] -->\nhi\n<!-- [[[end]]] -->\n");
+
+    // -o/--output rejects directory inputs.
+    let out_path = dir.path().join("out.md");
+    jog_cmd()
+        .args(["-o", out_path.to_str().expect("utf8 path")])
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot be used with directory inputs"));
+}

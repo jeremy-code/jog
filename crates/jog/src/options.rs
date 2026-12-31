@@ -63,6 +63,8 @@ pub struct JogOptions {
     pub markers: Markers,
     pub output: Option<PathBuf>,
     pub allow_outside_cwd: bool,
+    pub hidden: bool,
+    pub no_ignore: bool,
 }
 
 impl TryFrom<Cli> for JogOptions {
@@ -104,6 +106,8 @@ impl TryFrom<Cli> for JogOptions {
             markers,
             output: cli.output,
             allow_outside_cwd: cli.allow_outside_cwd,
+            hidden: cli.hidden,
+            no_ignore: cli.no_ignore,
         })
     }
 }

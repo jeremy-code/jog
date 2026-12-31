@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -29,6 +30,12 @@ impl RunOutcome {
     }
 }
 
+#[derive(Debug)]
+struct DiscoveredFile {
+    path: PathBuf,
+    from_dir: bool,
+}
+
 /// Executes `jog` according to `options`.
 ///
 /// # Errors
@@ -39,7 +46,19 @@ pub fn run(options: &JogOptions) -> Result<RunOutcome> {
         return run_stdin(options);
     }
 
-    let targets = discover_files(&options.files)?;
+    if options.output.is_some() && options.files.iter().any(|path| path.is_dir()) {
+        return Err(JogError::InvalidOption(
+            "-o/--output cannot be used with directory inputs".to_owned(),
+        ));
+    }
+
+    let targets = discover_files(options)?;
+    if options.output.is_some() && targets.len() > 1 {
+        return Err(JogError::InvalidOption(
+            "-o/--output can only be used with a single input file or stdin".to_owned(),
+        ));
+    }
+
     let cwd = std::env::current_dir()
         .map_err(|source| JogError::Io { path: PathBuf::from("."), source })?;
     let sandbox_root = (!options.allow_outside_cwd).then_some(cwd);
@@ -47,12 +66,12 @@ pub fn run(options: &JogOptions) -> Result<RunOutcome> {
     let results: Vec<(PathBuf, bool)> = if options.replace || options.check {
         targets
             .par_iter()
-            .map(|path| process_file(path, options, sandbox_root.as_deref()))
+            .map(|target| process_file(target, options, sandbox_root.as_deref()))
             .collect::<Result<Vec<_>>>()?
     } else {
         targets
             .iter()
-            .map(|path| process_file(path, options, sandbox_root.as_deref()))
+            .map(|target| process_file(target, options, sandbox_root.as_deref()))
             .collect::<Result<Vec<_>>>()?
     };
 
@@ -96,17 +115,29 @@ fn run_stdin(options: &JogOptions) -> Result<RunOutcome> {
 }
 
 fn process_file(
-    path: &Path,
+    target: &DiscoveredFile,
     options: &JogOptions,
     sandbox_root: Option<&Path>,
 ) -> Result<(PathBuf, bool)> {
-    let input = std::fs::read_to_string(path)
-        .map_err(|source| JogError::Io { path: path.to_path_buf(), source })?;
+    let path = &target.path;
+    let bytes =
+        std::fs::read(path).map_err(|source| JogError::Io { path: path.clone(), source })?;
+
+    let input = match std::str::from_utf8(&bytes) {
+        Ok(text) => text,
+        Err(_) if target.from_dir => return Ok((path.clone(), false)),
+        Err(err) => {
+            return Err(JogError::Io {
+                path: path.clone(),
+                source: io::Error::new(io::ErrorKind::InvalidData, err),
+            });
+        }
+    };
 
     let filename = path.display().to_string();
     let base_dir = path.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf);
 
-    let rendered = parser::process_str(&input, &filename, options, || {
+    let rendered = parser::process_str(input, &filename, options, || {
         let host = HostContext::new(
             filename.clone(),
             filename.clone(),
@@ -119,7 +150,7 @@ fn process_file(
     let changed = rendered != input;
 
     if options.check {
-        return Ok((path.to_path_buf(), changed));
+        return Ok((path.clone(), changed));
     }
 
     if options.replace {
@@ -130,22 +161,40 @@ fn process_file(
         write_output(&rendered, options.output.as_deref())?;
     }
 
-    Ok((path.to_path_buf(), changed))
+    Ok((path.clone(), changed))
 }
 
-fn discover_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+fn discover_files(options: &JogOptions) -> Result<Vec<DiscoveredFile>> {
     let mut files = Vec::new();
-    for input in inputs {
+    let mut seen = HashSet::new();
+
+    for input in &options.files {
         if input.is_file() {
-            files.push(input.clone());
+            let key = std::fs::canonicalize(input).unwrap_or_else(|_| input.clone());
+            if seen.insert(key) {
+                files.push(DiscoveredFile { path: input.clone(), from_dir: false });
+            }
         } else if input.is_dir() {
-            for entry in WalkBuilder::new(input).build() {
+            let mut builder = WalkBuilder::new(input);
+            builder
+                .hidden(!options.hidden)
+                .ignore(!options.no_ignore)
+                .git_ignore(!options.no_ignore)
+                .git_global(!options.no_ignore)
+                .git_exclude(!options.no_ignore)
+                .filter_entry(|entry| entry.file_name() != ".git");
+
+            for entry in builder.build() {
                 let entry = entry.map_err(|err| JogError::Io {
                     path: input.clone(),
                     source: io::Error::other(err),
                 })?;
                 if entry.file_type().is_some_and(|ft| ft.is_file()) {
-                    files.push(entry.into_path());
+                    let path = entry.into_path();
+                    let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+                    if seen.insert(key) {
+                        files.push(DiscoveredFile { path, from_dir: true });
+                    }
                 }
             }
         } else {
@@ -155,7 +204,8 @@ fn discover_files(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
             });
         }
     }
-    files.sort();
+
+    files.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(files)
 }
 

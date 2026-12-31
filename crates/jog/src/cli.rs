@@ -45,4 +45,12 @@ pub struct Cli {
     /// Allow `jog.readFile` / `jog.readJson` to read outside the current working directory.
     #[arg(long = "allow-outside-cwd")]
     pub allow_outside_cwd: bool,
+
+    /// Include hidden files and directories when scanning recursively (still skips `.git`).
+    #[arg(long = "hidden")]
+    pub hidden: bool,
+
+    /// Do not respect `.gitignore`, `.ignore`, or global ignore files when scanning recursively.
+    #[arg(long = "no-ignore")]
+    pub no_ignore: bool,
 }
