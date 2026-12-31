@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
@@ -61,7 +62,8 @@ pub fn run(options: &JogOptions) -> Result<RunOutcome> {
 
     let cwd = std::env::current_dir()
         .map_err(|source| JogError::Io { path: PathBuf::from("."), source })?;
-    let sandbox_root = (!options.allow_outside_cwd).then_some(cwd);
+    let sandbox_root =
+        (!options.allow_outside_cwd).then(|| std::fs::canonicalize(&cwd).unwrap_or(cwd));
 
     let results: Vec<(PathBuf, bool)> = if options.replace || options.check {
         targets
@@ -110,7 +112,8 @@ fn run_stdin(options: &JogOptions) -> Result<RunOutcome> {
     })?;
 
     if options.check {
-        let drifted = if rendered == input { Vec::new() } else { vec![PathBuf::from("<stdin>")] };
+        let changed = matches!(&rendered, Cow::Owned(out) if out != &input);
+        let drifted = if changed { vec![PathBuf::from("<stdin>")] } else { Vec::new() };
         return Ok(RunOutcome { drifted_files: drifted });
     }
 
@@ -158,7 +161,7 @@ fn process_file(
         BoaEngine::new(host)
     })?;
 
-    let changed = rendered != input;
+    let changed = matches!(&rendered, Cow::Owned(out) if out != input);
 
     if options.check {
         return Ok((path.clone(), changed));
@@ -222,8 +225,14 @@ fn discover_files(options: &JogOptions) -> Result<Vec<DiscoveredFile>> {
 
 fn atomic_write(path: &Path, contents: &str) -> Result<()> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let existing_perms = std::fs::metadata(path).ok().map(|meta| meta.permissions());
     let mut tmp = tempfile::NamedTempFile::new_in(parent)
         .map_err(|source| JogError::Io { path: path.to_path_buf(), source })?;
+    if let Some(perms) = existing_perms {
+        tmp.as_file()
+            .set_permissions(perms)
+            .map_err(|source| JogError::Io { path: path.to_path_buf(), source })?;
+    }
     tmp.write_all(contents.as_bytes())
         .map_err(|source| JogError::Io { path: path.to_path_buf(), source })?;
     tmp.persist(path)

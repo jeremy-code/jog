@@ -30,6 +30,7 @@ impl HostContext {
         base_dir: PathBuf,
         sandbox_root: Option<PathBuf>,
     ) -> Self {
+        let sandbox_root = sandbox_root.map(|root| std::fs::canonicalize(&root).unwrap_or(root));
         Self {
             in_file: in_file.into(),
             out_file: out_file.into(),
@@ -42,6 +43,11 @@ impl HostContext {
 
     /// Appends `text` to the current block's output buffer.
     pub fn out(&mut self, text: &str, opts: OutOptions) {
+        if !opts.dedent && !opts.trim_blank_lines {
+            self.output_buf.push_str(text);
+            return;
+        }
+
         let mut formatted = if opts.dedent { whitespace::dedent(text) } else { text.to_owned() };
 
         if opts.trim_blank_lines {
@@ -77,12 +83,10 @@ impl HostContext {
         let canonical = std::fs::canonicalize(&candidate)
             .map_err(|source| JogError::Io { path: candidate.clone(), source })?;
 
-        if let Some(ref root) = self.sandbox_root {
-            let canonical_root = std::fs::canonicalize(root)
-                .map_err(|source| JogError::Io { path: root.clone(), source })?;
-            if !canonical.starts_with(&canonical_root) {
-                return Err(JogError::SandboxViolation(canonical));
-            }
+        if let Some(ref root) = self.sandbox_root
+            && !canonical.starts_with(root)
+        {
+            return Err(JogError::SandboxViolation(canonical));
         }
 
         std::fs::read_to_string(&canonical)

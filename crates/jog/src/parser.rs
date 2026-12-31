@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use memchr::memmem::Finder;
 
 use crate::checksum;
@@ -21,12 +23,12 @@ enum State {
 /// # Errors
 /// Returns parse, checksum, or JavaScript evaluation errors with file and line context.
 #[expect(clippy::too_many_lines, reason = "3-state marker parser reads best inline")]
-pub fn process_str<E, F>(
-    input: &str,
+pub fn process_str<'a, E, F>(
+    input: &'a str,
     filename: &str,
     options: &JogOptions,
     mut engine_factory: F,
-) -> Result<String>
+) -> Result<Cow<'a, str>>
 where
     E: JsEngine,
     F: FnMut() -> Result<E>,
@@ -34,7 +36,7 @@ where
     // Fast-path byte scan: skip files containing no start marker without initializing Boa.
     let start_finder = Finder::new(options.markers.start.as_bytes());
     if start_finder.find(input.as_bytes()).is_none() {
-        return Ok(input.to_owned());
+        return Ok(Cow::Borrowed(input));
     }
 
     let line_ending = detect_line_ending(input);
@@ -166,7 +168,7 @@ where
     }
 
     match state {
-        State::Outside => Ok(output),
+        State::Outside => Ok(Cow::Owned(output)),
         State::InCode => Err(JogError::Parse {
             file: filename.to_owned(),
             line: block_start_line,
@@ -230,7 +232,11 @@ fn normalize_code_lines(lines: &[&str], comment_leader: &str) -> String {
 }
 
 fn detect_line_ending(input: &str) -> &'static str {
-    if input.contains("\r\n") { "\r\n" } else { "\n" }
+    let bytes = input.as_bytes();
+    match memchr::memchr(b'\n', bytes) {
+        Some(pos) if pos > 0 && bytes[pos - 1] == b'\r' => "\r\n",
+        _ => "\n",
+    }
 }
 
 fn split_eol(line: &str) -> (&str, &str) {
@@ -298,6 +304,7 @@ mod tests {
         .expect("fast path should succeed");
 
         assert!(!called);
+        assert!(matches!(result, std::borrow::Cow::Borrowed(_)));
         assert_eq!(result, input);
     }
 

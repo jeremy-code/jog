@@ -15,7 +15,7 @@ pub struct Cli {
     pub replace: bool,
 
     /// Check that files would not change; exits with status 5 on drift.
-    #[arg(long = "check")]
+    #[arg(long = "check", conflicts_with_all = ["replace", "output"])]
     pub check: bool,
 
     /// Checksum generated output to guard against manual edits.

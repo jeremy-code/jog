@@ -383,3 +383,27 @@ fn out_file_reflects_stdout_output_flag_replace_and_check() {
     assert!(fs::read_to_string(&in_path).expect("read replaced").contains(in_str));
     jog_cmd().arg("--check").arg(&in_path).assert().success();
 }
+
+#[test]
+fn check_conflicts_with_replace_and_output() {
+    jog_cmd().args(["--check", "-r", "a.md"]).assert().failure();
+    jog_cmd().args(["--check", "-o", "out.md", "a.md"]).assert().failure();
+}
+
+#[cfg(unix)]
+#[test]
+#[expect(clippy::expect_used, reason = "test fixtures should not fail")]
+fn replace_preserves_unix_permissions() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempdir().expect("create tempdir");
+    let script = dir.path().join("gen.sh");
+    fs::write(&script, "#!/bin/sh\n# [[[jog jog.outl('echo hi'); ]]]\n# [[[end]]]\n")
+        .expect("write script");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod +x");
+
+    jog_cmd().arg("-r").arg(&script).assert().success();
+
+    let mode = fs::metadata(&script).expect("read metadata").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o755);
+}
