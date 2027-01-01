@@ -81,8 +81,11 @@ pub fn run(options: &JogOptions) -> Result<RunOutcome> {
         ));
     }
 
-    let file_paths: Vec<&Path> =
-        paths.iter().map(PathBuf::as_path).filter(|path| path.as_os_str() != "-").collect();
+    let file_paths = paths
+        .iter()
+        .map(PathBuf::as_path)
+        .filter(|path| path.as_os_str() != "-")
+        .collect::<Vec<_>>();
 
     for &path in &file_paths {
         if !path.exists() {
@@ -93,10 +96,17 @@ pub fn run(options: &JogOptions) -> Result<RunOutcome> {
         }
     }
 
-    if options.output.is_some() && file_paths.iter().any(|path| path.is_dir()) {
-        return Err(JogError::InvalidOption(
-            "-o/--output cannot be used with directory inputs".to_owned(),
-        ));
+    if options.output.is_some() {
+        if paths.len() > 1 {
+            return Err(JogError::InvalidOption(
+                "-o/--output can only be used with a single input file or stdin".to_owned(),
+            ));
+        }
+        if file_paths.iter().any(|path| path.is_dir()) {
+            return Err(JogError::InvalidOption(
+                "-o/--output cannot be used with directory inputs".to_owned(),
+            ));
+        }
     }
 
     let cwd = std::env::current_dir()
@@ -109,22 +119,22 @@ pub fn run(options: &JogOptions) -> Result<RunOutcome> {
         .into_iter()
         .chain(walk_files(&file_paths, options));
 
-    let mut drifted_files: Vec<PathBuf> = if options.replace || options.check {
-        targets
-            .par_bridge()
-            .map(|target| process_target(&target?, options, &cwd, sandbox_root.as_deref()))
-            .filter_map(|res| match res {
-                Ok((path, true)) if options.check => Some(Ok(path)),
-                Ok(_) => None,
-                Err(err) => Some(Err(err)),
-            })
-            .collect::<Result<Vec<_>>>()?
-    } else {
+    if !options.replace && !options.check {
         for target in targets {
             process_target(&target?, options, &cwd, sandbox_root.as_deref())?;
         }
         return Ok(RunOutcome::default());
-    };
+    }
+
+    let mut drifted_files: Vec<PathBuf> = targets
+        .par_bridge()
+        .map(|target| process_target(&target?, options, &cwd, sandbox_root.as_deref()))
+        .filter_map(|res| match res {
+            Ok((path, true)) if options.check => Some(Ok(path)),
+            Ok(_) => None,
+            Err(err) => Some(Err(err)),
+        })
+        .collect::<Result<Vec<_>>>()?;
 
     if !options.check {
         return Ok(RunOutcome::default());
