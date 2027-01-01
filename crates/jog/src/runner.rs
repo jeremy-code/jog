@@ -47,16 +47,18 @@ pub fn run(options: &JogOptions) -> Result<RunOutcome> {
         return run_stdin(options);
     }
 
+    for path in &options.files {
+        if !path.exists() {
+            return Err(JogError::Io {
+                path: path.clone(),
+                source: io::Error::new(io::ErrorKind::NotFound, "path not found"),
+            });
+        }
+    }
+
     if options.output.is_some() && options.files.iter().any(|path| path.is_dir()) {
         return Err(JogError::InvalidOption(
             "-o/--output cannot be used with directory inputs".to_owned(),
-        ));
-    }
-
-    let targets = discover_files(options)?;
-    if options.output.is_some() && targets.len() > 1 {
-        return Err(JogError::InvalidOption(
-            "-o/--output can only be used with a single input file or stdin".to_owned(),
         ));
     }
 
@@ -65,26 +67,28 @@ pub fn run(options: &JogOptions) -> Result<RunOutcome> {
     let sandbox_root =
         (!options.allow_outside_cwd).then(|| std::fs::canonicalize(&cwd).unwrap_or(cwd));
 
-    let results: Vec<(PathBuf, bool)> = if options.replace || options.check {
-        targets
-            .par_iter()
-            .map(|target| process_file(target, options, sandbox_root.as_deref()))
+    let mut drifted_files: Vec<PathBuf> = if options.replace || options.check {
+        walk_files(options)
+            .par_bridge()
+            .map(|target| process_file(&target?, options, sandbox_root.as_deref()))
+            .filter_map(|res| match res {
+                Ok((path, true)) if options.check => Some(Ok(path)),
+                Ok(_) => None,
+                Err(err) => Some(Err(err)),
+            })
             .collect::<Result<Vec<_>>>()?
     } else {
-        targets
-            .iter()
-            .map(|target| process_file(target, options, sandbox_root.as_deref()))
-            .collect::<Result<Vec<_>>>()?
+        for target in walk_files(options) {
+            process_file(&target?, options, sandbox_root.as_deref())?;
+        }
+        return Ok(RunOutcome::default());
     };
 
     if !options.check {
         return Ok(RunOutcome::default());
     }
 
-    let mut drifted_files: Vec<PathBuf> =
-        results.into_iter().filter_map(|(path, changed)| changed.then_some(path)).collect();
     drifted_files.sort();
-
     for path in &drifted_files {
         eprintln!("jog: {} is out of date", path.display());
     }
@@ -178,49 +182,49 @@ fn process_file(
     Ok((path.clone(), changed))
 }
 
-fn discover_files(options: &JogOptions) -> Result<Vec<DiscoveredFile>> {
-    let mut files = Vec::new();
-    let mut seen = HashSet::new();
+fn walk_files(options: &JogOptions) -> impl Iterator<Item = Result<DiscoveredFile>> + Send + '_ {
+    let mut builder = WalkBuilder::new(&options.files[0]);
+    for path in &options.files[1..] {
+        builder.add(path);
+    }
+    builder
+        .hidden(!options.hidden)
+        .ignore(!options.no_ignore)
+        .git_ignore(!options.no_ignore)
+        .git_global(!options.no_ignore)
+        .git_exclude(!options.no_ignore)
+        .filter_entry(|entry| entry.file_name() != ".git");
 
-    for input in &options.files {
-        if input.is_file() {
-            let key = std::fs::canonicalize(input).unwrap_or_else(|_| input.clone());
-            if seen.insert(key) {
-                files.push(DiscoveredFile { path: input.clone(), from_dir: false });
-            }
-        } else if input.is_dir() {
-            let mut builder = WalkBuilder::new(input);
-            builder
-                .hidden(!options.hidden)
-                .ignore(!options.no_ignore)
-                .git_ignore(!options.no_ignore)
-                .git_global(!options.no_ignore)
-                .git_exclude(!options.no_ignore)
-                .filter_entry(|entry| entry.file_name() != ".git");
-
-            for entry in builder.build() {
-                let entry = entry.map_err(|err| JogError::Io {
-                    path: input.clone(),
-                    source: io::Error::other(err),
-                })?;
-                if entry.file_type().is_some_and(|ft| ft.is_file()) {
-                    let path = entry.into_path();
-                    let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-                    if seen.insert(key) {
-                        files.push(DiscoveredFile { path, from_dir: true });
-                    }
-                }
-            }
-        } else {
-            return Err(JogError::Io {
-                path: input.clone(),
-                source: io::Error::new(io::ErrorKind::NotFound, "path not found"),
-            });
-        }
+    if !options.replace && !options.check {
+        builder.sort_by_file_name(Ord::cmp);
     }
 
-    files.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(files)
+    // Only deduplicate when multiple roots are passed; a single non-symlink walk is unique.
+    let mut seen = (options.files.len() > 1).then(HashSet::new);
+
+    builder.build().filter_map(move |entry| {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                return Some(Err(JogError::Io {
+                    path: PathBuf::from("."),
+                    source: io::Error::other(err),
+                }));
+            }
+        };
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            return None;
+        }
+        let path = entry.into_path();
+        if let Some(ref mut seen) = seen {
+            let key = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if !seen.insert(key) {
+                return None;
+            }
+        }
+        let from_dir = !options.files.iter().any(|p| p == &path);
+        Some(Ok(DiscoveredFile { path, from_dir }))
+    })
 }
 
 fn atomic_write(path: &Path, contents: &str) -> Result<()> {
