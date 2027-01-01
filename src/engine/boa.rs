@@ -11,6 +11,7 @@ use boa_engine::{
     Context, JsArgs, JsError, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Script,
     Source, js_string,
 };
+use oxc_resolver::{ResolveError, ResolveOptions, Resolver};
 
 use crate::engine::JsEngine;
 use crate::error::{JogError, Result};
@@ -55,9 +56,10 @@ fn with_active_host<R>(f: impl FnOnce(&mut SharedHost) -> JsResult<R>) -> JsResu
     f(&mut borrowed)
 }
 
-/// Module loader for local JavaScript files, enforcing `jog`'s sandbox root.
+/// Module loader for local JavaScript files and pure-JS ESM `node_modules` packages.
 #[derive(Debug)]
 struct LocalModuleLoader {
+    resolver: Resolver,
     base_dir: PathBuf,
     sandbox_root: Option<PathBuf>,
     cache: RefCell<HashMap<PathBuf, Module>>,
@@ -65,7 +67,14 @@ struct LocalModuleLoader {
 
 impl LocalModuleLoader {
     fn new(base_dir: PathBuf, sandbox_root: Option<PathBuf>) -> Self {
-        Self { base_dir, sandbox_root, cache: RefCell::new(HashMap::new()) }
+        let resolver = Resolver::new(ResolveOptions {
+            condition_names: vec!["import".into(), "module".into(), "default".into()],
+            main_fields: vec!["module".into(), "main".into()],
+            extensions: vec![".mjs".into(), ".js".into()],
+            builtin_modules: true,
+            ..ResolveOptions::default()
+        });
+        Self { resolver, base_dir, sandbox_root, cache: RefCell::new(HashMap::new()) }
     }
 
     fn resolve_and_load(
@@ -75,34 +84,37 @@ impl LocalModuleLoader {
         context: &mut Context,
     ) -> JsResult<Module> {
         let spec = specifier.to_std_string_escaped();
-        let spec_path = Path::new(&spec);
-        let is_relative = spec.starts_with("./") || spec.starts_with("../");
+        let is_local_path =
+            spec.starts_with("./") || spec.starts_with("../") || Path::new(&spec).is_absolute();
 
-        if !is_relative && !spec_path.is_absolute() {
-            return Err(JsNativeError::typ()
-                .with_message(format!(
-                    "unsupported module specifier `{spec}`: only local file paths (e.g. `./helper.js`) are supported"
-                ))
-                .into());
-        }
-
-        let referrer_dir = referrer
+        let raw_dir = referrer
             .path()
             .and_then(Path::parent)
             .filter(|dir| !dir.as_os_str().is_empty())
             .unwrap_or(&self.base_dir);
+        let referrer_dir = std::fs::canonicalize(raw_dir).unwrap_or_else(|_| raw_dir.to_path_buf());
 
-        let candidate = if spec_path.is_absolute() {
-            spec_path.to_path_buf()
-        } else {
-            referrer_dir.join(spec_path)
-        };
+        let resolution = self.resolver.resolve(&referrer_dir, &spec).map_err(|err| match err {
+            ResolveError::Builtin { resolved, .. } => JsNativeError::typ().with_message(format!(
+                "Node built-in module `{resolved}` is not supported (pure-JS ESM only)"
+            )),
+            other => JsNativeError::error()
+                .with_message(format!("failed to resolve module `{spec}`: {other}")),
+        })?;
 
-        let canonical = std::fs::canonicalize(&candidate).map_err(|err| {
+        let resolved_path = resolution.full_path();
+        if resolved_path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cjs")) {
+            return Err(JsNativeError::typ()
+                .with_message(format!("CommonJS module `{spec}` is not supported (ESM only)"))
+                .into());
+        }
+
+        let canonical = std::fs::canonicalize(&resolved_path).map_err(|err| {
             JsNativeError::error().with_message(format!("failed to resolve module `{spec}`: {err}"))
         })?;
 
-        if let Some(ref root) = self.sandbox_root
+        if is_local_path
+            && let Some(ref root) = self.sandbox_root
             && !canonical.starts_with(root)
         {
             return Err(JsNativeError::error()
@@ -570,23 +582,92 @@ export function greet(name) { return `hello ${shout(name)}`; }
 
     #[test]
     #[expect(clippy::expect_used, reason = "test fixtures should not fail")]
-    fn module_imports_reject_bare_specifiers_and_sandbox_escapes() {
+    fn resolves_esm_node_modules_exports_subpaths_and_hoisting() {
+        let root = tempfile::tempdir().expect("root tempdir");
+        let pkg_dir = root.path().join("packages/app");
+        let nm = root.path().join("node_modules");
+        let acme_dir = nm.join("@acme/utils");
+        let my_pkg_dir = nm.join("my-pkg");
+
+        std::fs::create_dir_all(&pkg_dir).expect("create packages/app");
+        std::fs::create_dir_all(&acme_dir).expect("create @acme/utils");
+        std::fs::create_dir_all(&my_pkg_dir).expect("create my-pkg");
+
+        std::fs::write(
+            acme_dir.join("package.json"),
+            r#"{"name":"@acme/utils","type":"module","exports":"./index.js"}"#,
+        )
+        .expect("write @acme/utils package.json");
+        std::fs::write(acme_dir.join("index.js"), "export function wrap(s) { return `[${s}]`; }\n")
+            .expect("write @acme/utils index.js");
+
+        // Dual-published package: resolver must pick the `import` ESM condition, not `require`.
+        std::fs::write(
+            my_pkg_dir.join("package.json"),
+            r#"{
+                "name": "my-pkg",
+                "type": "module",
+                "exports": {
+                    ".": { "import": "./esm.js", "require": "./cjs.cjs" },
+                    "./upper": "./upper.mjs"
+                }
+            }"#,
+        )
+        .expect("write my-pkg package.json");
+        std::fs::write(
+            my_pkg_dir.join("esm.js"),
+            "import { wrap } from '@acme/utils';\nexport function tag(s) { return wrap(s); }\n",
+        )
+        .expect("write my-pkg esm.js");
+        std::fs::write(my_pkg_dir.join("cjs.cjs"), "module.exports = { tag: () => 'bad' };\n")
+            .expect("write my-pkg cjs.cjs");
+        std::fs::write(
+            my_pkg_dir.join("upper.mjs"),
+            "export function upper(s) { return s.toUpperCase(); }\n",
+        )
+        .expect("write my-pkg upper.mjs");
+
+        // Even with sandbox_root set to `packages/app`, hoisted `node_modules` resolves cleanly.
+        let mut engine = test_engine(pkg_dir.clone(), Some(pkg_dir));
+        engine
+            .eval(
+                r"
+                import { tag } from 'my-pkg';
+                import { upper } from 'my-pkg/upper';
+                jog.outl(tag(upper('jog')));
+                ",
+                "README.md",
+                1,
+            )
+            .expect("ESM node_modules imports should succeed");
+        assert_eq!(engine.take_output(), "[JOG]\n");
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "test fixtures should not fail")]
+    fn module_imports_reject_builtins_cjs_and_sandbox_escapes() {
         let outer = tempfile::tempdir().expect("outer tempdir");
         let sandbox = outer.path().join("project");
-        std::fs::create_dir(&sandbox).expect("create sandbox dir");
-        std::fs::write(
-            outer.path().join("secret.js"),
-            "export const x = 1;
-",
-        )
-        .expect("write outside module");
+        let cjs_pkg = sandbox.join("node_modules/cjs-only");
+        std::fs::create_dir_all(&cjs_pkg).expect("create cjs-only pkg");
+        std::fs::write(outer.path().join("secret.js"), "export const x = 1;\n")
+            .expect("write outside module");
+        std::fs::write(cjs_pkg.join("package.json"), r#"{"name":"cjs-only","main":"./index.cjs"}"#)
+            .expect("write cjs package.json");
+        std::fs::write(cjs_pkg.join("index.cjs"), "module.exports = 42;\n")
+            .expect("write cjs index");
 
         let mut engine = test_engine(sandbox.clone(), Some(sandbox));
 
-        let bare_err = engine
-            .eval("import x from 'lodash';", "README.md", 1)
-            .expect_err("bare specifier should fail");
-        assert!(bare_err.to_string().contains("only local file paths"));
+        let builtin_err = engine
+            .eval("import fs from 'node:fs';", "README.md", 1)
+            .expect_err("node builtin should fail");
+        assert!(builtin_err.to_string().contains("Node built-in module"));
+
+        let cjs_err = engine
+            .eval("import x from 'cjs-only';", "README.md", 1)
+            .expect_err("cjs entry should fail");
+        assert!(cjs_err.to_string().contains("CommonJS module"));
 
         let escape_err = engine
             .eval("import { x } from '../secret.js';", "README.md", 1)
