@@ -108,7 +108,7 @@ where
                     if options.checksum
                         && let Some(expected) = checksum::parse_from_end_line(line_body)
                     {
-                        let actual = checksum::compute(&previous_output);
+                        let actual = checksum::compute_hash(&previous_output);
                         if actual != expected {
                             return Err(JogError::ChecksumMismatch {
                                 file: filename.to_owned(),
@@ -145,7 +145,7 @@ where
 
                     if !options.delete_code {
                         if options.checksum {
-                            let new_sum = checksum::compute(&generated);
+                            let new_sum = checksum::compute_hash(&generated);
                             output.push_str(&checksum::format_end_line(
                                 line_body,
                                 &options.markers.end_out,

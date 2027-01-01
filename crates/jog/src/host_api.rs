@@ -98,8 +98,8 @@ impl HostContext {
     /// # Errors
     /// Returns [`JogError::SandboxViolation`], [`JogError::Io`], or [`JogError::UserError`] on invalid JSON.
     pub fn read_json(&self, path: &Path) -> Result<serde_json::Value> {
-        let raw = self.read_file(path)?;
-        serde_json::from_str(&raw).map_err(|err| JogError::UserError {
+        let raw_json = self.read_file(path)?;
+        serde_json::from_str(&raw_json).map_err(|err| JogError::UserError {
             file: self.in_file.clone(),
             line: 0,
             message: format!("failed to parse JSON from {}: {err}", path.display()),

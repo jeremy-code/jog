@@ -77,13 +77,15 @@ impl TryFrom<Cli> for JogOptions {
         };
 
         let mut globals = BTreeMap::new();
-        for entry in cli.globals {
-            let Some((key, value)) = entry.split_once('=') else {
-                return Err(JogError::InvalidOption(format!("-D expects NAME=VAL, got `{entry}`")));
+        for global in cli.globals {
+            let Some((key, value)) = global.split_once('=') else {
+                return Err(JogError::InvalidOption(format!(
+                    "-D expects NAME=VAL, got `{global}`"
+                )));
             };
             if key.is_empty() {
                 return Err(JogError::InvalidOption(format!(
-                    "-D variable name cannot be empty in `{entry}`"
+                    "-D variable name cannot be empty in `{global}`"
                 )));
             }
             globals.insert(key.to_owned(), value.to_owned());

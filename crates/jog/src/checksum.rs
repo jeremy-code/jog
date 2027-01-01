@@ -11,7 +11,7 @@ const SUM_PREFIX: &str = "(sum: ";
 /// Computes a deterministic 10-hex-character SHA-256 checksum over `content`,
 /// normalizing CRLF (`\r\n`) to LF (`\n`) so checksums remain stable across platforms.
 #[must_use]
-pub fn compute(content: &str) -> String {
+pub fn compute_hash(content: &str) -> String {
     let mut hasher = Sha256::new();
     let bytes = content.as_bytes();
     let finder = Finder::new(b"\r\n");
@@ -81,14 +81,14 @@ pub fn format_end_line(line_without_eol: &str, end_marker: &str, checksum: &str)
 
 #[cfg(test)]
 mod tests {
-    use super::{CHECKSUM_HEX_LEN, compute, format_end_line, parse_from_end_line};
+    use super::{CHECKSUM_HEX_LEN, compute_hash, format_end_line, parse_from_end_line};
 
     #[test]
     fn checksum_normalizes_crlf_and_lf() {
         let lf = "alpha\nbeta\n";
         let crlf = "alpha\r\nbeta\r\n";
-        assert_eq!(compute(lf), compute(crlf));
-        assert_eq!(compute(lf).len(), CHECKSUM_HEX_LEN);
+        assert_eq!(compute_hash(lf), compute_hash(crlf));
+        assert_eq!(compute_hash(lf).len(), CHECKSUM_HEX_LEN);
     }
 
     #[test]
