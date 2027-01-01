@@ -81,7 +81,7 @@ impl HostContext {
         };
 
         let canonical = std::fs::canonicalize(&candidate)
-            .map_err(|source| JogError::Io { path: candidate.clone(), source })?;
+            .map_err(|source| JogError::from_io_error(source, candidate.clone()))?;
 
         if let Some(ref root) = self.sandbox_root
             && !canonical.starts_with(root)
