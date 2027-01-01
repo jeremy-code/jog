@@ -8,11 +8,35 @@ use crate::error::{JogError, Result};
 use crate::options::JogOptions;
 use crate::whitespace;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum State {
+#[derive(Debug)]
+struct CodeBlock<'a> {
+    start_line: usize,
+    code_start_line: usize,
+    comment_leader: &'a str,
+    code_lines: Vec<&'a str>,
+}
+
+#[derive(Debug)]
+enum State<'a> {
     Outside,
-    InCode,
-    InOutput,
+    InCode(CodeBlock<'a>),
+    InOutput { code: CodeBlock<'a>, previous_output: String },
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+enum LineEnding {
+    #[default]
+    Lf,
+    Crlf,
+}
+
+impl LineEnding {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Lf => "\n",
+            Self::Crlf => "\r\n",
+        }
+    }
 }
 
 /// Processes `input` through the `jog` marker state machine.
@@ -34,8 +58,8 @@ where
     F: FnMut() -> Result<E>,
 {
     // Fast-path byte scan: skip files containing no start marker without initializing Boa.
-    let start_finder = Finder::new(options.markers.start.as_bytes());
-    if start_finder.find(input.as_bytes()).is_none() {
+    let markers = &options.markers;
+    if Finder::new(markers.start.as_bytes()).find(input.as_bytes()).is_none() {
         return Ok(Cow::Borrowed(input));
     }
 
@@ -44,47 +68,46 @@ where
     let mut state = State::Outside;
     let mut engine: Option<E> = None;
 
-    let mut block_start_line: usize = 0;
-    let mut code_start_line: usize = 0;
-    let mut comment_leader = "";
-    let mut code_lines: Vec<&str> = Vec::new();
-    let mut previous_output = String::new();
-
     for (idx, raw_line) in input.split_inclusive('\n').enumerate() {
         let line_no = idx + 1;
         let (line_body, eol) = split_eol(raw_line);
 
-        match state {
+        state = match state {
             State::Outside => {
-                if let Some(start_pos) = line_body.find(&options.markers.start) {
-                    block_start_line = line_no;
-                    comment_leader = line_body[..start_pos].trim();
-                    code_lines.clear();
-                    previous_output.clear();
-
+                if let Some(start_pos) = line_body.find(&markers.start) {
                     if !options.delete_code {
                         output.push_str(raw_line);
                     }
 
-                    let after_start = start_pos + options.markers.start.len();
-                    if let Some(rel_end) = line_body[after_start..].find(&options.markers.end_code)
-                    {
-                        code_start_line = line_no;
+                    let comment_leader = line_body[..start_pos].trim();
+                    let after_start = start_pos + markers.start.len();
+
+                    if let Some(rel_end) = line_body[after_start..].find(&markers.end_code) {
                         let inline_code = &line_body[after_start..after_start + rel_end];
-                        code_lines.push(inline_code);
-                        state = State::InOutput;
+                        State::InOutput {
+                            code: CodeBlock {
+                                start_line: line_no,
+                                code_start_line: line_no,
+                                comment_leader,
+                                code_lines: vec![inline_code],
+                            },
+                            previous_output: String::new(),
+                        }
                     } else {
-                        code_start_line = line_no + 1;
-                        state = State::InCode;
+                        State::InCode(CodeBlock {
+                            start_line: line_no,
+                            code_start_line: line_no + 1,
+                            comment_leader,
+                            code_lines: Vec::new(),
+                        })
                     }
                 } else {
                     output.push_str(raw_line);
+                    State::Outside
                 }
             }
-            State::InCode => {
-                if line_body.contains(&options.markers.start)
-                    || line_body.contains(&options.markers.end_out)
-                {
+            State::InCode(mut block) => {
+                if line_body.contains(&markers.start) || line_body.contains(&markers.end_out) {
                     return Err(JogError::Parse {
                         file: filename.to_owned(),
                         line: line_no,
@@ -96,15 +119,15 @@ where
                     output.push_str(raw_line);
                 }
 
-                if line_body.contains(&options.markers.end_code) {
-                    previous_output.clear();
-                    state = State::InOutput;
+                if line_body.contains(&markers.end_code) {
+                    State::InOutput { code: block, previous_output: String::new() }
                 } else {
-                    code_lines.push(line_body);
+                    block.code_lines.push(line_body);
+                    State::InCode(block)
                 }
             }
-            State::InOutput => {
-                if line_body.contains(&options.markers.end_out) {
+            State::InOutput { code, mut previous_output } => {
+                if line_body.contains(&markers.end_out) {
                     if options.checksum {
                         match checksum::parse_from_end_line(line_body) {
                             Some(expected) => {
@@ -142,13 +165,14 @@ where
                         engine.insert(created)
                     };
 
-                    let normalized_code = normalize_code_lines(&code_lines, comment_leader);
+                    let normalized_code =
+                        normalize_code_lines(&code.code_lines, code.comment_leader);
                     eng.set_previous(&previous_output);
-                    eng.eval(&normalized_code, filename, code_start_line)?;
+                    eng.eval(&normalized_code, filename, code.code_start_line)?;
 
-                    let mut generated = apply_line_ending(&eng.take_output(), line_ending);
+                    let mut generated = set_line_ending(&eng.take_output(), line_ending);
                     if !options.delete_code && !generated.is_empty() && !generated.ends_with('\n') {
-                        generated.push_str(line_ending);
+                        generated.push_str(line_ending.as_str());
                     }
                     output.push_str(&generated);
 
@@ -157,7 +181,7 @@ where
                             let new_sum = checksum::compute_hash(&generated);
                             output.push_str(&checksum::format_end_line(
                                 line_body,
-                                &options.markers.end_out,
+                                &markers.end_out,
                                 &new_sum,
                             ));
                             output.push_str(eol);
@@ -166,66 +190,60 @@ where
                         }
                     }
 
-                    code_lines.clear();
-                    previous_output.clear();
-                    state = State::Outside;
+                    State::Outside
                 } else {
                     previous_output.push_str(raw_line);
+                    State::InOutput { code, previous_output }
                 }
             }
-        }
+        };
     }
 
     match state {
         State::Outside => Ok(Cow::Owned(output)),
-        State::InCode => Err(JogError::Parse {
+        State::InCode(block) => Err(JogError::Parse {
             file: filename.to_owned(),
-            line: block_start_line,
-            message: format!(
-                "unterminated generator block (missing `{}`)",
-                options.markers.end_code
-            ),
+            line: block.start_line,
+            message: format!("unterminated generator block (missing `{}`)", markers.end_code),
         }),
-        State::InOutput => Err(JogError::Parse {
+        State::InOutput { code, .. } => Err(JogError::Parse {
             file: filename.to_owned(),
-            line: block_start_line,
-            message: format!("unterminated output block (missing `{}`)", options.markers.end_out),
+            line: code.start_line,
+            message: format!("unterminated output block (missing `{}`)", markers.end_out),
         }),
     }
 }
 
+fn dedent_lines<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let prefix = whitespace::common_whitespace_prefix(lines);
+    lines
+        .iter()
+        .map(
+            |&line| {
+                if line.trim().is_empty() { "" } else { line.strip_prefix(prefix).unwrap_or(line) }
+            },
+        )
+        .collect()
+}
+
 fn normalize_code_lines(lines: &[&str], comment_leader: &str) -> String {
-    let ws_prefix = whitespace::common_whitespace_prefix(lines);
-    let mut stripped: Vec<&str> =
-        lines
-            .iter()
-            .map(|&line| {
-                if line.trim().is_empty() {
-                    ""
-                } else {
-                    line.strip_prefix(ws_prefix).unwrap_or(line)
-                }
-            })
-            .collect();
+    let mut stripped = dedent_lines(lines);
 
     // If the opening marker was preceded by a comment leader (e.g. `//`, `#`, `--`, or `/*` -> `*`)
     // and every non-blank code line starts with that leader, strip it and re-dedent.
     let candidate = if comment_leader == "/*" { "*" } else { comment_leader };
-    if !candidate.is_empty()
-        && stripped.iter().any(|l| !l.is_empty())
-        && stripped.iter().filter(|l| !l.is_empty()).all(|l| l.starts_with(candidate))
-    {
+    let mut non_empty = stripped.iter().filter(|l| !l.is_empty());
+    let has_leader = !candidate.is_empty()
+        && non_empty.clone().next().is_some()
+        && non_empty.all(|l| l.starts_with(candidate));
+
+    if has_leader {
         for line in &mut stripped {
             if let Some(rest) = line.strip_prefix(candidate) {
                 *line = rest;
             }
         }
-        let inner_ws = whitespace::common_whitespace_prefix(&stripped);
-        for line in &mut stripped {
-            if !line.trim().is_empty() {
-                *line = line.strip_prefix(inner_ws).unwrap_or(line);
-            }
-        }
+        stripped = dedent_lines(&stripped);
     }
 
     let mut out = String::new();
@@ -240,11 +258,11 @@ fn normalize_code_lines(lines: &[&str], comment_leader: &str) -> String {
     out
 }
 
-fn detect_line_ending(input: &str) -> &'static str {
+fn detect_line_ending(input: &str) -> LineEnding {
     let bytes = input.as_bytes();
     match memchr::memchr(b'\n', bytes) {
-        Some(pos) if pos > 0 && bytes[pos - 1] == b'\r' => "\r\n",
-        _ => "\n",
+        Some(pos) if pos > 0 && bytes[pos - 1] == b'\r' => LineEnding::Crlf,
+        _ => LineEnding::Lf,
     }
 }
 
@@ -255,11 +273,11 @@ fn split_eol(line: &str) -> (&str, &str) {
     )
 }
 
-fn apply_line_ending(text: &str, eol: &str) -> String {
-    if eol == "\n" {
-        return text.to_owned();
+fn set_line_ending(text: &str, line_ending: LineEnding) -> String {
+    match line_ending {
+        LineEnding::Lf => text.to_owned(),
+        LineEnding::Crlf => text.replace("\r\n", "\n").replace('\n', "\r\n"),
     }
-    text.replace("\r\n", "\n").replace('\n', eol)
 }
 
 #[cfg(test)]
