@@ -96,17 +96,10 @@ pub fn run(options: &JogOptions) -> Result<RunOutcome> {
         }
     }
 
-    if options.output.is_some() {
-        if paths.len() > 1 {
-            return Err(JogError::InvalidOption(
-                "-o/--output can only be used with a single input file or stdin".to_owned(),
-            ));
-        }
-        if file_paths.iter().any(|path| path.is_dir()) {
-            return Err(JogError::InvalidOption(
-                "-o/--output cannot be used with directory inputs".to_owned(),
-            ));
-        }
+    if options.output.is_some() && file_paths.iter().any(|path| path.is_dir()) {
+        return Err(JogError::InvalidOption(
+            "-o/--output cannot be used with directory inputs".to_owned(),
+        ));
     }
 
     let cwd = std::env::current_dir()
