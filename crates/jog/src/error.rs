@@ -44,4 +44,9 @@ impl JogError {
     pub const fn exit_code(&self) -> ExitCode {
         ExitCode::FAILURE
     }
+
+    #[must_use]
+    pub const fn from_io_error(error: std::io::Error, path: PathBuf) -> Self {
+        Self::Io { path, source: error }
+    }
 }
