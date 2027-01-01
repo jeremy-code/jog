@@ -11,10 +11,12 @@ the same file—with zero runtime dependencies in CI/CD.
 
 ```markdown
 <!-- [[[jog
+jog.outl();
 for (const name of ["alpha", "beta", "gamma"]) {
   jog.outl(`- ${name}`);
 }
 ]]] -->
+
 - alpha
 - beta
 - gamma
