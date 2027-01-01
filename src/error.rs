@@ -28,6 +28,9 @@ pub enum JogError {
     #[error("{file}:{line}: checksum mismatch (expected {expected}, got {actual})")]
     ChecksumMismatch { file: String, line: usize, expected: String, actual: String },
 
+    #[error("{file}:{line}: missing checksum on non-empty generated output")]
+    ChecksumMissing { file: String, line: usize },
+
     #[error("{file}:{line}: JavaScript error: {message}")]
     JsEval { file: String, line: usize, message: String },
 

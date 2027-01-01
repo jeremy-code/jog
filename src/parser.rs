@@ -105,17 +105,26 @@ where
             }
             State::InOutput => {
                 if line_body.contains(&options.markers.end_out) {
-                    if options.checksum
-                        && let Some(expected) = checksum::parse_from_end_line(line_body)
-                    {
-                        let actual = checksum::compute_hash(&previous_output);
-                        if actual != expected {
-                            return Err(JogError::ChecksumMismatch {
-                                file: filename.to_owned(),
-                                line: line_no,
-                                expected: expected.to_owned(),
-                                actual,
-                            });
+                    if options.checksum {
+                        match checksum::parse_from_end_line(line_body) {
+                            Some(expected) => {
+                                let actual = checksum::compute_hash(&previous_output);
+                                if actual != expected {
+                                    return Err(JogError::ChecksumMismatch {
+                                        file: filename.to_owned(),
+                                        line: line_no,
+                                        expected: expected.to_owned(),
+                                        actual,
+                                    });
+                                }
+                            }
+                            None if !previous_output.is_empty() => {
+                                return Err(JogError::ChecksumMissing {
+                                    file: filename.to_owned(),
+                                    line: line_no,
+                                });
+                            }
+                            None => {}
                         }
                     }
 
@@ -397,5 +406,24 @@ mod tests {
         let second = process_str(&first, "demo.rs", &opts, || boa_for("demo.rs"))
             .expect("second run should verify checksum cleanly");
         assert_eq!(second, first);
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "test asserts ChecksumMissing error")]
+    fn checksum_rejects_missing_sum_on_non_empty_output() {
+        let opts = JogOptions { checksum: true, ..JogOptions::default() };
+        let input = "<!-- [[[jog
+jog.outl('ok');
+]]] -->
+existing output
+<!-- [[[end]]] -->
+";
+
+        let err = process_str(input, "README.md", &opts, || boa_for("README.md"))
+            .expect_err("missing checksum on non-empty output should fail");
+        assert!(
+            matches!(err, JogError::ChecksumMissing { line: 5, .. }),
+            "expected ChecksumMissing at line 5, got {err:?}"
+        );
     }
 }
