@@ -5,10 +5,8 @@ use jog::options::JogOptions;
 use jog::runner;
 
 fn main() -> ExitCode {
-    let options = JogOptions::parse();
-
-    match runner::run(&options) {
-        Ok(outcome) => outcome.exit_code(),
+    match runner::run(&JogOptions::parse()) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("jog: {err}");
             err.exit_code()

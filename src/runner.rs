@@ -2,34 +2,15 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 
 use ignore::WalkBuilder;
 use rayon::prelude::*;
 
 use crate::engine::boa::BoaEngine;
-use crate::error::{EXIT_CODE_CHECK_FAILED, JogError, Result};
+use crate::error::{JogError, Result};
 use crate::host_api::HostContext;
 use crate::options::JogOptions;
 use crate::parser;
-
-/// Summary of a `jog` CLI invocation.
-#[derive(Debug, Default)]
-pub struct RunOutcome {
-    /// Files that differed from generated output during `--check`.
-    pub drifted_files: Vec<PathBuf>,
-}
-
-impl RunOutcome {
-    #[must_use]
-    pub fn exit_code(&self) -> ExitCode {
-        if self.drifted_files.is_empty() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::from(EXIT_CODE_CHECK_FAILED)
-        }
-    }
-}
 
 #[derive(Debug)]
 enum InputTarget {
@@ -68,8 +49,8 @@ impl InputTarget {
 /// Executes `jog` according to `options`.
 ///
 /// # Errors
-/// Returns I/O, parse, checksum, or JavaScript execution errors.
-pub fn run(options: &JogOptions) -> Result<RunOutcome> {
+/// Returns I/O, parse, checksum, JavaScript execution, or `--check` drift errors.
+pub fn run(options: &JogOptions) -> Result<()> {
     let stdin_path = PathBuf::from("-");
     let paths =
         if options.files.is_empty() { std::slice::from_ref(&stdin_path) } else { &options.files };
@@ -96,10 +77,17 @@ pub fn run(options: &JogOptions) -> Result<RunOutcome> {
         }
     }
 
-    if options.output.is_some() && file_paths.iter().any(|path| path.is_dir()) {
-        return Err(JogError::InvalidOption(
-            "-o/--output cannot be used with directory inputs".to_owned(),
-        ));
+    if options.output.is_some() {
+        if paths.len() > 1 {
+            return Err(JogError::InvalidOption(
+                "-o/--output can only be used with a single input file or stdin".to_owned(),
+            ));
+        }
+        if file_paths.iter().any(|path| path.is_dir()) {
+            return Err(JogError::InvalidOption(
+                "-o/--output cannot be used with directory inputs".to_owned(),
+            ));
+        }
     }
 
     let cwd = std::env::current_dir()
@@ -116,7 +104,7 @@ pub fn run(options: &JogOptions) -> Result<RunOutcome> {
         for target in targets {
             process_target(&target?, options, &cwd, sandbox_root.as_deref())?;
         }
-        return Ok(RunOutcome::default());
+        return Ok(());
     }
 
     let mut drifted_files: Vec<PathBuf> = targets
@@ -129,16 +117,12 @@ pub fn run(options: &JogOptions) -> Result<RunOutcome> {
         })
         .collect::<Result<Vec<_>>>()?;
 
-    if !options.check {
-        return Ok(RunOutcome::default());
+    if !options.check || drifted_files.is_empty() {
+        return Ok(());
     }
 
     drifted_files.sort();
-    for path in &drifted_files {
-        eprintln!("jog: {} is out of date", path.display());
-    }
-
-    Ok(RunOutcome { drifted_files })
+    Err(JogError::CheckFailed(drifted_files))
 }
 
 fn read_target(target: &InputTarget) -> Result<Option<String>> {

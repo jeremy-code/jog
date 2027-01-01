@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -39,17 +40,34 @@ pub enum JogError {
 
     #[error("path escapes sandbox root: {0}")]
     SandboxViolation(PathBuf),
+
+    #[error("{}", format_check_failed(.0))]
+    CheckFailed(Vec<PathBuf>),
 }
 
 impl JogError {
     /// Maps an error to a process exit code.
     #[must_use]
-    pub const fn exit_code(&self) -> ExitCode {
-        ExitCode::FAILURE
+    pub fn exit_code(&self) -> ExitCode {
+        match self {
+            Self::CheckFailed(_) => ExitCode::from(EXIT_CODE_CHECK_FAILED),
+            _ => ExitCode::FAILURE,
+        }
     }
 
     #[must_use]
     pub const fn from_io_error(error: std::io::Error, path: PathBuf) -> Self {
         Self::Io { path, source: error }
     }
+}
+
+fn format_check_failed(files: &[PathBuf]) -> String {
+    if let [single] = files {
+        return format!("{} is out of date", single.display());
+    }
+    let mut out = format!("{} files are out of date:", files.len());
+    for path in files {
+        let _ = write!(out, "\n  {}", path.display());
+    }
+    out
 }
