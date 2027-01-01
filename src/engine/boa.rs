@@ -1,11 +1,15 @@
 use std::cell::RefCell;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use boa_engine::builtins::promise::PromiseState;
+use boa_engine::module::{Module, ModuleLoader, Referrer};
 use boa_engine::object::{FunctionObjectBuilder, ObjectInitializer};
 use boa_engine::property::Attribute;
 use boa_engine::{
-    Context, JsArgs, JsNativeError, JsResult, JsValue, NativeFunction, Source, js_string,
+    Context, JsArgs, JsError, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Script,
+    Source, js_string,
 };
 
 use crate::engine::JsEngine;
@@ -51,6 +55,87 @@ fn with_active_host<R>(f: impl FnOnce(&mut SharedHost) -> JsResult<R>) -> JsResu
     f(&mut borrowed)
 }
 
+/// Module loader for local JavaScript files, enforcing `jog`'s sandbox root.
+#[derive(Debug)]
+struct LocalModuleLoader {
+    base_dir: PathBuf,
+    sandbox_root: Option<PathBuf>,
+    cache: RefCell<HashMap<PathBuf, Module>>,
+}
+
+impl LocalModuleLoader {
+    fn new(base_dir: PathBuf, sandbox_root: Option<PathBuf>) -> Self {
+        Self { base_dir, sandbox_root, cache: RefCell::new(HashMap::new()) }
+    }
+
+    fn resolve_and_load(
+        &self,
+        referrer: &Referrer,
+        specifier: &JsString,
+        context: &mut Context,
+    ) -> JsResult<Module> {
+        let spec = specifier.to_std_string_escaped();
+        let spec_path = Path::new(&spec);
+        let is_relative = spec.starts_with("./") || spec.starts_with("../");
+
+        if !is_relative && !spec_path.is_absolute() {
+            return Err(JsNativeError::typ()
+                .with_message(format!(
+                    "unsupported module specifier `{spec}`: only local file paths (e.g. `./helper.js`) are supported"
+                ))
+                .into());
+        }
+
+        let referrer_dir = referrer
+            .path()
+            .and_then(Path::parent)
+            .filter(|dir| !dir.as_os_str().is_empty())
+            .unwrap_or(&self.base_dir);
+
+        let candidate = if spec_path.is_absolute() {
+            spec_path.to_path_buf()
+        } else {
+            referrer_dir.join(spec_path)
+        };
+
+        let canonical = std::fs::canonicalize(&candidate).map_err(|err| {
+            JsNativeError::error().with_message(format!("failed to resolve module `{spec}`: {err}"))
+        })?;
+
+        if let Some(ref root) = self.sandbox_root
+            && !canonical.starts_with(root)
+        {
+            return Err(JsNativeError::error()
+                .with_message(format!("path escapes sandbox root: {}", canonical.display()))
+                .into());
+        }
+
+        if let Some(cached) = self.cache.borrow().get(&canonical).cloned() {
+            return Ok(cached);
+        }
+
+        let source = Source::from_filepath(&canonical).map_err(|err| {
+            JsNativeError::error().with_message(format!("failed to read module `{spec}`: {err}"))
+        })?;
+        let module = Module::parse(source, None, context)?;
+        self.cache.borrow_mut().insert(canonical, module.clone());
+        Ok(module)
+    }
+}
+
+impl ModuleLoader for LocalModuleLoader {
+    fn load_imported_module(
+        &self,
+        referrer: Referrer,
+        specifier: JsString,
+        finish_load: Box<dyn FnOnce(JsResult<Module>, &mut Context)>,
+        context: &mut Context,
+    ) {
+        let result = self.resolve_and_load(&referrer, &specifier, context);
+        finish_load(result, context);
+    }
+}
+
 /// Pure-Rust JavaScript engine backed by `boa_engine`.
 #[derive(Debug)]
 pub struct BoaEngine {
@@ -62,15 +147,32 @@ impl BoaEngine {
     /// Creates a fresh Boa execution context with the `jog` host API registered.
     ///
     /// # Errors
-    /// Returns [`JogError::JsEval`] if registering the `jog` global object fails.
+    /// Returns [`JogError::JsEval`] if building the context or registering `jog` fails.
     pub fn new(host: HostContext) -> Result<Self> {
-        let mut context = Context::default();
         let in_file = host.in_file.clone();
+        let loader =
+            Rc::new(LocalModuleLoader::new(host.base_dir.clone(), host.sandbox_root.clone()));
+        let mut context = Context::builder().module_loader(loader).build().map_err(|err| {
+            JogError::JsEval { file: in_file.clone(), line: 0, message: err.to_string() }
+        })?;
         let state = Rc::new(RefCell::new(SharedHost { host, user_error: None }));
 
         register_host_api(&mut context, &in_file)?;
 
         Ok(Self { context, state })
+    }
+
+    fn eval_module(&mut self, module: &Module) -> JsResult<()> {
+        let promise = module.load_link_evaluate(&mut self.context);
+        self.context.run_jobs();
+
+        match promise.state() {
+            PromiseState::Fulfilled(_) => Ok(()),
+            PromiseState::Rejected(reason) => Err(JsError::from_opaque(reason)),
+            PromiseState::Pending => Err(JsNativeError::error()
+                .with_message("module evaluation did not settle (unresolved top-level promise)")
+                .into()),
+        }
     }
 }
 
@@ -237,7 +339,22 @@ impl JsEngine for BoaEngine {
         }
         padded.push_str(code);
 
-        if let Err(err) = self.context.eval(Source::from_bytes(padded.as_bytes())) {
+        let eval_result =
+            match Script::parse(Source::from_bytes(padded.as_bytes()), None, &mut self.context) {
+                Ok(script) => script.evaluate(&mut self.context).map(|_| ()),
+                Err(script_err) => {
+                    match Module::parse(
+                        Source::from_bytes(padded.as_bytes()),
+                        None,
+                        &mut self.context,
+                    ) {
+                        Ok(module) => self.eval_module(&module),
+                        Err(_) => Err(script_err),
+                    }
+                }
+            };
+
+        if let Err(err) = eval_result {
             if let Some(message) = self.state.borrow_mut().user_error.take() {
                 return Err(JogError::UserError {
                     file: filename.to_owned(),
@@ -391,5 +508,109 @@ for (const name of ['alpha', 'beta']) {
         .expect("process_str should succeed");
 
         assert_eq!(output, expected);
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "test fixtures should not fail")]
+    fn imports_local_js_modules_with_transitive_deps_and_caching() {
+        let dir = tempfile::tempdir().expect("tempdir should be created");
+        let sub_dir = dir.path().join("sub");
+        std::fs::create_dir(&sub_dir).expect("create sub dir");
+
+        std::fs::write(
+            sub_dir.join("fmt.js"),
+            "export function shout(s) { return s.toUpperCase(); }
+",
+        )
+        .expect("write fmt.js");
+        std::fs::write(
+            dir.path().join("helpers.js"),
+            "import { shout } from './sub/fmt.js';
+export let loads = 0;
+loads += 1;
+export function greet(name) { return `hello ${shout(name)}`; }
+",
+        )
+        .expect("write helpers.js");
+
+        let mut engine = test_engine(dir.path().to_path_buf(), Some(dir.path().to_path_buf()));
+        engine
+            .eval(
+                r"
+                import { greet, loads } from './helpers.js';
+                jog.outl(`${greet('world')}:${loads}`);
+                ",
+                "README.md",
+                1,
+            )
+            .expect("first module block should succeed");
+        assert_eq!(
+            engine.take_output(),
+            "hello WORLD:1
+"
+        );
+
+        // Second block importing the same module reuses the cached module instance.
+        engine
+            .eval(
+                r"
+                import { loads } from './helpers.js';
+                jog.outl(`loads=${loads}`);
+                ",
+                "README.md",
+                10,
+            )
+            .expect("second module block should reuse cached module");
+        assert_eq!(
+            engine.take_output(),
+            "loads=1
+"
+        );
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "test fixtures should not fail")]
+    fn module_imports_reject_bare_specifiers_and_sandbox_escapes() {
+        let outer = tempfile::tempdir().expect("outer tempdir");
+        let sandbox = outer.path().join("project");
+        std::fs::create_dir(&sandbox).expect("create sandbox dir");
+        std::fs::write(
+            outer.path().join("secret.js"),
+            "export const x = 1;
+",
+        )
+        .expect("write outside module");
+
+        let mut engine = test_engine(sandbox.clone(), Some(sandbox));
+
+        let bare_err = engine
+            .eval("import x from 'lodash';", "README.md", 1)
+            .expect_err("bare specifier should fail");
+        assert!(bare_err.to_string().contains("only local file paths"));
+
+        let escape_err = engine
+            .eval("import { x } from '../secret.js';", "README.md", 1)
+            .expect_err("sandbox escape should fail");
+        assert!(escape_err.to_string().contains("escapes sandbox root"));
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "test expects UserError from imported module")]
+    fn jog_error_inside_imported_module_surfaces_as_user_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("fail.js"),
+            "export function boom() { jog.error('bad'); }
+",
+        )
+        .expect("write fail.js");
+
+        let mut engine = test_engine(dir.path().to_path_buf(), Some(dir.path().to_path_buf()));
+        let err = engine
+            .eval("import { boom } from './fail.js'; boom();", "README.md", 4)
+            .expect_err("jog.error in module should fail");
+        assert!(
+            matches!(err, JogError::UserError { line: 4, ref message, .. } if message == "bad")
+        );
     }
 }
