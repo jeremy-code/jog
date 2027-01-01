@@ -1,7 +1,9 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use boa_engine::builtins::promise::PromiseState;
 use boa_engine::module::{Module, ModuleLoader, Referrer};
@@ -12,6 +14,10 @@ use boa_engine::{
     Source, js_string,
 };
 use oxc_resolver::{ResolveError, ResolveOptions, Resolver};
+use swc_common::SourceMap;
+use swc_common::errors::Handler;
+use swc_common::sync::Lrc;
+use swc_ts_fast_strip::{Mode, Options as TsStripOptions};
 
 use crate::engine::JsEngine;
 use crate::error::{JogError, Result};
@@ -56,7 +62,67 @@ fn with_active_host<R>(f: impl FnOnce(&mut SharedHost) -> JsResult<R>) -> JsResu
     f(&mut borrowed)
 }
 
-/// Module loader for local JavaScript files and pure-JS ESM `node_modules` packages.
+#[derive(Clone, Default)]
+struct DiagnosticBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for DiagnosticBuffer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Ok(mut guard) = self.0.lock() {
+            guard.extend_from_slice(buf);
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn is_typescript_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ts") || ext.eq_ignore_ascii_case("mts"))
+}
+
+fn is_commonjs_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("cjs") || ext.eq_ignore_ascii_case("cts"))
+}
+
+fn strip_typescript(source: String, path: &Path) -> JsResult<String> {
+    let map: Lrc<SourceMap> = Lrc::default();
+    let diagnostic_buffer = DiagnosticBuffer::default();
+    let handler =
+        Handler::with_emitter_writer(Box::new(diagnostic_buffer.clone()), Some(map.clone()));
+    let options = TsStripOptions {
+        module: Some(true),
+        filename: Some(path.display().to_string()),
+        mode: Mode::StripOnly,
+        ..TsStripOptions::default()
+    };
+
+    swc_ts_fast_strip::operate(&map, &handler, source, options).map(|output| output.code).map_err(
+        |err| {
+            let details = diagnostic_buffer
+                .0
+                .lock()
+                .ok()
+                .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
+                .unwrap_or_default();
+            let message = if details.is_empty() {
+                format!("failed to strip TypeScript in `{}`: {err}", path.display())
+            } else {
+                format!(
+                    "failed to strip TypeScript in `{}`: {err}
+{details}",
+                    path.display()
+                )
+            };
+            JsNativeError::syntax().with_message(message).into()
+        },
+    )
+}
+
+/// Module loader for local JS/TS files and pure-JS ESM `node_modules` packages.
 #[derive(Debug)]
 struct LocalModuleLoader {
     resolver: Resolver,
@@ -70,7 +136,11 @@ impl LocalModuleLoader {
         let resolver = Resolver::new(ResolveOptions {
             condition_names: vec!["import".into(), "module".into(), "default".into()],
             main_fields: vec!["module".into(), "main".into()],
-            extensions: vec![".mjs".into(), ".js".into()],
+            extensions: vec![".mts".into(), ".ts".into(), ".mjs".into(), ".js".into()],
+            extension_alias: vec![
+                (".js".into(), vec![".ts".into(), ".js".into()]),
+                (".mjs".into(), vec![".mts".into(), ".mjs".into()]),
+            ],
             builtin_modules: true,
             ..ResolveOptions::default()
         });
@@ -103,7 +173,7 @@ impl LocalModuleLoader {
         })?;
 
         let resolved_path = resolution.full_path();
-        if resolved_path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("cjs")) {
+        if is_commonjs_path(&resolved_path) {
             return Err(JsNativeError::typ()
                 .with_message(format!("CommonJS module `{spec}` is not supported (ESM only)"))
                 .into());
@@ -126,10 +196,28 @@ impl LocalModuleLoader {
             return Ok(cached);
         }
 
-        let source = Source::from_filepath(&canonical).map_err(|err| {
-            JsNativeError::error().with_message(format!("failed to read module `{spec}`: {err}"))
-        })?;
-        let module = Module::parse(source, None, context)?;
+        let module = if is_typescript_path(&canonical) {
+            let source_text = std::fs::read_to_string(&canonical).map_err(|err| {
+                JsNativeError::error()
+                    .with_message(format!("failed to read module `{spec}`: {err}"))
+            })?;
+            let stripped = strip_typescript(source_text, &canonical)?;
+            Module::parse(
+                Source::from_reader(stripped.as_bytes(), Some(&canonical)),
+                None,
+                context,
+            )?
+        } else {
+            Module::parse(
+                Source::from_filepath(&canonical).map_err(|err| {
+                    JsNativeError::error()
+                        .with_message(format!("failed to read module `{spec}`: {err}"))
+                })?,
+                None,
+                context,
+            )?
+        };
+
         self.cache.borrow_mut().insert(canonical, module.clone());
         Ok(module)
     }
@@ -693,5 +781,97 @@ export function greet(name) { return `hello ${shout(name)}`; }
         assert!(
             matches!(err, JogError::UserError { line: 4, ref message, .. } if message == "bad")
         );
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "test fixtures should not fail")]
+    fn imports_typescript_ts_and_mts_modules_with_extension_alias() {
+        let dir = tempfile::tempdir().expect("tempdir should be created");
+
+        std::fs::write(
+            dir.path().join("types.ts"),
+            "export interface User {
+    name: string;
+    age: number;
+}
+",
+        )
+        .expect("write types.ts");
+
+        std::fs::write(
+            dir.path().join("fmt.mts"),
+            "import type { User } from './types.js';
+
+export function formatUser(user: User): string {
+    const label = user.name as string;
+    return `${label} (${user.age})`;
+}
+",
+        )
+        .expect("write fmt.mts");
+
+        let mut engine = test_engine(dir.path().to_path_buf(), Some(dir.path().to_path_buf()));
+        engine
+            .eval(
+                r"
+                import { formatUser } from './fmt.mjs';
+                jog.outl(formatUser({ name: 'Ada', age: 36 }));
+                ",
+                "README.md",
+                1,
+            )
+            .expect("TypeScript module import should succeed");
+        assert_eq!(
+            engine.take_output(),
+            "Ada (36)
+"
+        );
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "test fixtures should not fail")]
+    fn typescript_strip_preserves_lines_and_rejects_non_erasable_syntax() {
+        let dir = tempfile::tempdir().expect("tempdir should be created");
+
+        let ts_src = "export interface Entry {
+    id: number;
+    label: string;
+}
+
+export function render(entry: Entry): string {
+    return `${entry.id}:${entry.label}`;
+}
+";
+        let stripped = super::strip_typescript(ts_src.to_owned(), &dir.path().join("entry.ts"))
+            .expect("erasable TypeScript should strip cleanly");
+        assert_eq!(stripped.lines().count(), ts_src.lines().count());
+        assert_eq!(
+            stripped.lines().nth(5).map(str::trim),
+            Some("export function render(entry       )         {")
+        );
+
+        std::fs::write(
+            dir.path().join("bad.ts"),
+            "export enum Color { Red, Blue }
+",
+        )
+        .expect("write enum file");
+        std::fs::write(
+            dir.path().join("legacy.cts"),
+            "export const x: number = 1;
+",
+        )
+        .expect("write cts file");
+
+        let mut engine = test_engine(dir.path().to_path_buf(), Some(dir.path().to_path_buf()));
+        let enum_err = engine
+            .eval("import { Color } from './bad.ts'; jog.outl(Color.Red);", "README.md", 1)
+            .expect_err("enum should fail in StripOnly mode");
+        assert!(enum_err.to_string().contains("UnsupportedSyntax"));
+
+        let cts_err = engine
+            .eval("import { x } from './legacy.cts'; jog.outl(x);", "README.md", 1)
+            .expect_err(".cts should be rejected as CommonJS");
+        assert!(cts_err.to_string().contains("CommonJS module"));
     }
 }
