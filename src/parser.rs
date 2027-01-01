@@ -6,7 +6,7 @@ use crate::checksum;
 use crate::engine::JsEngine;
 use crate::error::{JogError, Result};
 use crate::options::JogOptions;
-use crate::whitespace::{dedent_lines};
+use crate::whitespace::dedent_lines;
 
 #[derive(Debug)]
 struct CodeBlock<'a> {
