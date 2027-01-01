@@ -46,6 +46,19 @@ pub fn dedent(text: &str) -> String {
     out
 }
 
+#[must_use]
+pub fn dedent_lines<'a>(lines: &[&'a str]) -> Vec<&'a str> {
+    let prefix = common_whitespace_prefix(lines);
+    lines
+        .iter()
+        .map(
+            |&line| {
+                if line.trim().is_empty() { "" } else { line.strip_prefix(prefix).unwrap_or(line) }
+            },
+        )
+        .collect()
+}
+
 /// Strips `old_prefix` (when present) from each line and prepends `new_indent` to non-blank lines.
 #[must_use]
 pub fn reindent_block(text: &str, new_indent: &str) -> String {

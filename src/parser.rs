@@ -6,7 +6,7 @@ use crate::checksum;
 use crate::engine::JsEngine;
 use crate::error::{JogError, Result};
 use crate::options::JogOptions;
-use crate::whitespace;
+use crate::whitespace::{dedent_lines};
 
 #[derive(Debug)]
 struct CodeBlock<'a> {
@@ -212,18 +212,6 @@ where
             message: format!("unterminated output block (missing `{}`)", markers.end_out),
         }),
     }
-}
-
-fn dedent_lines<'a>(lines: &[&'a str]) -> Vec<&'a str> {
-    let prefix = whitespace::common_whitespace_prefix(lines);
-    lines
-        .iter()
-        .map(
-            |&line| {
-                if line.trim().is_empty() { "" } else { line.strip_prefix(prefix).unwrap_or(line) }
-            },
-        )
-        .collect()
 }
 
 fn normalize_code_lines(lines: &[&str], comment_leader: &str) -> String {
