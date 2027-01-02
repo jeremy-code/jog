@@ -18,7 +18,7 @@ use boa_engine::{
 };
 use oxc_resolver::{ResolveError, ResolveOptions, Resolver};
 use swc_common::{SourceMap, errors::Handler, sync::Lrc};
-use swc_ts_fast_strip::{Mode, Options as TsStripOptions};
+use swc_ts_fast_strip::Options as TsStripOptions;
 
 use crate::{
     engine::JsEngine,
@@ -137,6 +137,7 @@ impl JogGlobal {
 #[derive(Clone, Default)]
 struct DiagnosticBuffer(Arc<Mutex<Vec<u8>>>);
 
+/// [`Handler::with_emitter_writer`] requires `dst` to implement `Write`.
 impl io::Write for DiagnosticBuffer {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if let Ok(mut guard) = self.0.lock() {
@@ -176,9 +177,7 @@ fn strip_typescript(source: String, path: &Path) -> JsResult<String> {
             let details = diagnostic_buffer
                 .0
                 .lock()
-                .ok()
-                .map(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned())
-                .unwrap_or_default();
+                .map_or_default(|bytes| String::from_utf8_lossy(&bytes).trim().to_owned());
             let message = if details.is_empty() {
                 format!("failed to strip TypeScript in `{}`: {err}", path.display())
             } else {
