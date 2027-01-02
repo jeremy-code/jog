@@ -408,20 +408,15 @@ impl JsEngine for BoaEngine {
                 }
             };
 
-        if let Err(err) = eval_result {
+        eval_result.map_err(|err| {
+            let file = filename.to_owned();
+            let line = line_offset;
             if let Some(message) = self.state.borrow_mut().user_error.take() {
-                return Err(JogError::UserError {
-                    file: filename.to_owned(),
-                    line: line_offset,
-                    message,
-                });
+                JogError::UserError { file, line, message }
+            } else {
+                JogError::JsEval { file, line, message: err.to_string() }
             }
-            return Err(JogError::JsEval {
-                file: filename.to_owned(),
-                line: line_offset,
-                message: err.to_string(),
-            });
-        }
+        })?;
 
         Ok(())
     }
