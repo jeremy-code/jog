@@ -12,6 +12,7 @@ use boa_engine::{
     Trace, boa_class,
     builtins::promise::PromiseState,
     class::{Class, ClassBuilder},
+    error::{EngineError, PanicError},
     js_string,
     module::{Module, ModuleLoader, ModuleRequest, Referrer},
     property::Attribute,
@@ -26,16 +27,10 @@ use crate::{
     host_api::{HostContext, OutOptions},
 };
 
-#[derive(Debug)]
-struct SharedHost {
-    host: HostContext,
-    user_error: Option<String>,
-}
-
 #[derive(Debug, JsData, Trace, Finalize)]
 struct JogGlobal {
     #[unsafe_ignore_trace]
-    state: Rc<RefCell<SharedHost>>,
+    host: Rc<RefCell<HostContext>>,
 }
 
 #[boa_class(rename = "Jog")]
@@ -48,17 +43,17 @@ impl JogGlobal {
 
     #[boa(getter)]
     fn in_file(&self) -> JsString {
-        js_string!(self.state.borrow().host.in_file.as_str())
+        js_string!(self.host.borrow().in_file.as_str())
     }
 
     #[boa(getter)]
     fn out_file(&self) -> JsString {
-        js_string!(self.state.borrow().host.out_file.as_str())
+        js_string!(self.host.borrow().out_file.as_str())
     }
 
     #[boa(getter)]
     fn previous(&self) -> JsString {
-        js_string!(self.state.borrow().host.previous.as_str())
+        js_string!(self.host.borrow().previous.as_str())
     }
 
     fn out(&self, js_text: JsValue, opts: JsValue, context: &mut Context) -> JsResult<()> {
@@ -68,7 +63,7 @@ impl JogGlobal {
             js_text.to_string(context)?.to_std_string_escaped()
         };
         let opts: Option<OutOptions> = opts.try_js_into(&mut *context)?;
-        self.state.borrow_mut().host.out(&text, opts.unwrap_or_default());
+        self.host.borrow_mut().out(&text, opts.unwrap_or_default());
         Ok(())
     }
 
@@ -79,7 +74,7 @@ impl JogGlobal {
             js_text.to_string(context)?.to_std_string_escaped()
         };
         let opts: Option<OutOptions> = opts.try_js_into(&mut *context)?;
-        self.state.borrow_mut().host.outl(&text, opts.unwrap_or_default());
+        self.host.borrow_mut().outl(&text, opts.unwrap_or_default());
         Ok(())
     }
 
@@ -91,14 +86,14 @@ impl JogGlobal {
         Ok(())
     }
 
-    fn error(&self, js_text: JsValue, context: &mut Context) -> JsResult<()> {
+    #[boa(method)]
+    fn error(js_text: JsValue, context: &mut Context) -> JsResult<()> {
         let text = if js_text.is_undefined() {
             "jog.error() called".to_owned()
         } else {
             js_text.to_string(context)?.to_std_string_escaped()
         };
-        self.state.borrow_mut().user_error = Some(text.clone());
-        Err(JsNativeError::error().with_message(text).into())
+        Err(PanicError::new(text).into())
     }
 
     fn read_file(&self, js_path: JsValue, context: &mut Context) -> JsResult<JsString> {
@@ -109,9 +104,8 @@ impl JogGlobal {
         }
         let path = js_path.to_string(context)?.to_std_string_escaped();
         let text = self
-            .state
-            .borrow_mut()
             .host
+            .borrow_mut()
             .read_file(Path::new(&path))
             .map_err(|err| JsNativeError::error().with_message(err.to_string()))?;
         Ok(js_string!(text.as_str()))
@@ -125,9 +119,8 @@ impl JogGlobal {
         }
         let path = js_path.to_string(context)?.to_std_string_escaped();
         let value = self
-            .state
-            .borrow_mut()
             .host
+            .borrow_mut()
             .read_json(Path::new(&path))
             .map_err(|err| JsNativeError::error().with_message(err.to_string()))?;
         JsValue::from_json(&value, context)
@@ -216,15 +209,9 @@ impl LocalModuleLoader {
         Self { resolver, base_dir, sandbox_root, cache: RefCell::new(HashMap::new()) }
     }
 
-    fn load_imported_module_impl(
-        &self,
-        referrer: &Referrer,
-        specifier: &JsString,
-        context: &mut Context,
-    ) -> JsResult<Module> {
-        let spec = specifier.to_std_string_escaped();
+    fn resolve_module_path(&self, referrer: &Referrer, spec: &str) -> JsResult<PathBuf> {
         let is_local_path =
-            spec.starts_with("./") || spec.starts_with("../") || Path::new(&spec).is_absolute();
+            spec.starts_with("./") || spec.starts_with("../") || Path::new(spec).is_absolute();
 
         let raw_dir = referrer
             .path()
@@ -233,7 +220,7 @@ impl LocalModuleLoader {
             .unwrap_or(&self.base_dir);
         let referrer_dir = std::fs::canonicalize(raw_dir).unwrap_or_else(|_| raw_dir.to_path_buf());
 
-        let resolution = self.resolver.resolve(&referrer_dir, &spec).map_err(|err| match err {
+        let resolution = self.resolver.resolve(&referrer_dir, spec).map_err(|err| match err {
             ResolveError::Builtin { resolved, .. } => JsNativeError::typ().with_message(format!(
                 "Node built-in module `{resolved}` is not supported (pure-JS ESM only)"
             )),
@@ -248,45 +235,44 @@ impl LocalModuleLoader {
                 .into());
         }
 
-        let canonical = std::fs::canonicalize(&resolved_path).map_err(|err| {
-            JsNativeError::error().with_message(format!("failed to resolve module `{spec}`: {err}"))
-        })?;
-
         if is_local_path
             && let Some(ref root) = self.sandbox_root
-            && !canonical.starts_with(root)
+            && !resolved_path.starts_with(root)
         {
             return Err(JsNativeError::error()
-                .with_message(format!("path escapes sandbox root: {}", canonical.display()))
+                .with_message(format!("path escapes sandbox root: {}", resolved_path.display()))
                 .into());
         }
 
+        Ok(resolved_path)
+    }
+
+    fn parse_module(path: &Path, spec: &str, context: &mut Context) -> JsResult<Module> {
+        let read_error = |err: io::Error| {
+            JsNativeError::error().with_message(format!("failed to read module `{spec}`: {err}"))
+        };
+
+        if is_typescript_path(path) {
+            let source_text = std::fs::read_to_string(path).map_err(read_error)?;
+            let stripped = strip_typescript(source_text, path)?;
+            Module::parse(Source::from_reader(stripped.as_bytes(), Some(path)), None, context)
+        } else {
+            Module::parse(Source::from_filepath(path).map_err(read_error)?, None, context)
+        }
+    }
+
+    fn load_imported_module_impl(
+        &self,
+        referrer: &Referrer,
+        specifier: &JsString,
+        context: &mut Context,
+    ) -> JsResult<Module> {
+        let specifier = specifier.to_std_string_escaped();
+        let canonical = self.resolve_module_path(referrer, &specifier)?;
         if let Some(cached) = self.cache.borrow().get(&canonical) {
             return Ok(cached.clone());
         }
-
-        let module = if is_typescript_path(&canonical) {
-            let source_text = std::fs::read_to_string(&canonical).map_err(|err| {
-                JsNativeError::error()
-                    .with_message(format!("failed to read module `{spec}`: {err}"))
-            })?;
-            let stripped = strip_typescript(source_text, &canonical)?;
-            Module::parse(
-                Source::from_reader(stripped.as_bytes(), Some(&canonical)),
-                None,
-                context,
-            )?
-        } else {
-            Module::parse(
-                Source::from_filepath(&canonical).map_err(|err| {
-                    JsNativeError::error()
-                        .with_message(format!("failed to read module `{spec}`: {err}"))
-                })?,
-                None,
-                context,
-            )?
-        };
-
+        let module = Self::parse_module(&canonical, &specifier, context)?;
         self.cache.borrow_mut().insert(canonical, module.clone());
         Ok(module)
     }
@@ -313,7 +299,7 @@ impl ModuleLoader for LocalModuleLoader {
 #[derive(Debug)]
 pub struct BoaEngine {
     context: Context,
-    state: Rc<RefCell<SharedHost>>,
+    host: Rc<RefCell<HostContext>>,
 }
 
 impl BoaEngine {
@@ -328,9 +314,9 @@ impl BoaEngine {
         let mut context = Context::builder().module_loader(loader).build().map_err(|err| {
             JogError::JsEval { file: in_file.clone(), line: 0, message: err.to_string() }
         })?;
-        let state = Rc::new(RefCell::new(SharedHost { host, user_error: None }));
-        register_host_api(&mut context, Rc::clone(&state), &in_file)?;
-        Ok(Self { context, state })
+        let host = Rc::new(RefCell::new(host));
+        register_host_api(&mut context, Rc::clone(&host), &in_file)?;
+        Ok(Self { context, host })
     }
 
     fn eval_script_or_module(&mut self, source_code: &str) -> JsResult<()> {
@@ -361,7 +347,7 @@ impl BoaEngine {
 
 fn register_host_api(
     context: &mut Context,
-    state: Rc<RefCell<SharedHost>>,
+    host: Rc<RefCell<HostContext>>,
     in_file: &str,
 ) -> Result<()> {
     let map_err = |err: JsError| JogError::JsEval {
@@ -375,7 +361,7 @@ fn register_host_api(
     let class = builder.build();
     context.realm().register_class::<JogGlobal>(class);
 
-    let jog_obj = JogGlobal::from_data(JogGlobal { state }, context).map_err(map_err)?;
+    let jog_obj = JogGlobal::from_data(JogGlobal { host }, context).map_err(map_err)?;
     let readonly_enum = Attribute::READONLY | Attribute::ENUMERABLE;
     context.register_global_property(js_string!("jog"), jog_obj, readonly_enum).map_err(map_err)
 }
@@ -385,19 +371,17 @@ impl JsEngine for BoaEngine {
         self.context
             .register_global_property(js_string!(name), js_string!(value), Attribute::all())
             .map_err(|err| JogError::JsEval {
-                file: self.state.borrow().host.in_file.clone(),
+                file: self.host.borrow().in_file.clone(),
                 line: 0,
                 message: err.to_string(),
             })
     }
 
     fn set_previous(&mut self, previous: &str) {
-        previous.clone_into(&mut self.state.borrow_mut().host.previous);
+        previous.clone_into(&mut self.host.borrow_mut().previous);
     }
 
     fn eval(&mut self, code: &str, filename: &str, line_offset: usize) -> Result<()> {
-        self.state.borrow_mut().user_error = None;
-
         // Prepend blank lines so Boa stack traces report the host file's exact line numbers.
         let mut padded = String::with_capacity(line_offset + code.len());
         padded.extend(std::iter::repeat_n('\n', line_offset.saturating_sub(1)));
@@ -406,8 +390,8 @@ impl JsEngine for BoaEngine {
         self.eval_script_or_module(&padded).map_err(|err| {
             let file = filename.to_owned();
             let line = line_offset;
-            if let Some(message) = self.state.borrow_mut().user_error.take() {
-                JogError::UserError { file, line, message }
+            if let Some(EngineError::Panic(panic)) = err.as_engine() {
+                JogError::UserError { file, line, message: panic.message().to_owned() }
             } else {
                 JogError::JsEval { file, line, message: err.to_string() }
             }
@@ -415,7 +399,7 @@ impl JsEngine for BoaEngine {
     }
 
     fn take_output(&mut self) -> String {
-        self.state.borrow_mut().host.take_output()
+        self.host.borrow_mut().take_output()
     }
 }
 
@@ -489,6 +473,13 @@ mod tests {
             }
             other => panic!("expected UserError, got {other:?}"),
         }
+
+        let uncatchable = engine
+            .eval(r#"try { jog.error("abort"); } catch (_) {}"#, "input.rs", 9)
+            .expect_err("jog.error should not be catchable by JS try/catch");
+        assert!(
+            matches!(uncatchable, JogError::UserError { line: 9, ref message, .. } if message == "abort")
+        );
     }
 
     #[test]
