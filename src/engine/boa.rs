@@ -168,7 +168,6 @@ fn strip_typescript(source: String, path: &Path) -> JsResult<String> {
     let options = TsStripOptions {
         module: Some(true),
         filename: Some(path.display().to_string()),
-        mode: Mode::StripOnly,
         ..TsStripOptions::default()
     };
 
