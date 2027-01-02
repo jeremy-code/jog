@@ -208,7 +208,6 @@ impl LocalModuleLoader {
     fn new(base_dir: PathBuf, sandbox_root: Option<PathBuf>) -> Self {
         let resolver = Resolver::new(ResolveOptions {
             condition_names: vec!["import".into(), "module".into(), "default".into()],
-            main_fields: vec!["module".into(), "main".into()],
             extensions: vec![".mts".into(), ".ts".into(), ".mjs".into(), ".js".into()],
             extension_alias: vec![
                 (".js".into(), vec![".ts".into(), ".js".into()]),
@@ -220,7 +219,7 @@ impl LocalModuleLoader {
         Self { resolver, base_dir, sandbox_root, cache: RefCell::new(HashMap::new()) }
     }
 
-    fn resolve_and_load(
+    fn load_imported_module_impl(
         &self,
         referrer: &Referrer,
         specifier: &JsString,
@@ -305,7 +304,7 @@ impl ModuleLoader for LocalModuleLoader {
         context: &RefCell<&mut Context>,
     ) -> impl Future<Output = JsResult<Module>> {
         let mut ctx = context.borrow_mut();
-        std::future::ready(self.resolve_and_load(&referrer, request.specifier(), &mut ctx))
+        std::future::ready(self.load_imported_module_impl(&referrer, request.specifier(), &mut ctx))
     }
 }
 
