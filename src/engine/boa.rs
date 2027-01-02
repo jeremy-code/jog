@@ -302,8 +302,12 @@ impl ModuleLoader for LocalModuleLoader {
         request: ModuleRequest,
         context: &RefCell<&mut Context>,
     ) -> impl Future<Output = JsResult<Module>> {
-        let mut ctx = context.borrow_mut();
-        std::future::ready(self.load_imported_module_impl(&referrer, request.specifier(), &mut ctx))
+        let mut context = context.borrow_mut();
+        std::future::ready(self.load_imported_module_impl(
+            &referrer,
+            request.specifier(),
+            &mut context,
+        ))
     }
 }
 
@@ -327,16 +331,26 @@ impl BoaEngine {
             JogError::JsEval { file: in_file.clone(), line: 0, message: err.to_string() }
         })?;
         let state = Rc::new(RefCell::new(SharedHost { host, user_error: None }));
-
         register_host_api(&mut context, Rc::clone(&state), &in_file)?;
-
         Ok(Self { context, state })
+    }
+
+    fn eval_script_or_module(&mut self, source_code: &str) -> JsResult<()> {
+        let bytes = source_code.as_bytes();
+        match Script::parse(Source::from_bytes(bytes), None, &mut self.context) {
+            Ok(script) => script.evaluate(&mut self.context).map(|_| ()),
+            Err(script_err) => {
+                match Module::parse(Source::from_bytes(bytes), None, &mut self.context) {
+                    Ok(module) => self.eval_module(&module),
+                    Err(_) => Err(script_err),
+                }
+            }
+        }
     }
 
     fn eval_module(&mut self, module: &Module) -> JsResult<()> {
         let promise = module.load_link_evaluate(&mut self.context);
         self.context.run_jobs()?;
-
         match promise.state() {
             PromiseState::Fulfilled(_) => Ok(()),
             PromiseState::Rejected(reason) => Err(JsError::from_opaque(reason)),
@@ -388,27 +402,10 @@ impl JsEngine for BoaEngine {
 
         // Prepend blank lines so Boa stack traces report the host file's exact line numbers.
         let mut padded = String::with_capacity(line_offset + code.len());
-        for _ in 1..line_offset {
-            padded.push('\n');
-        }
+        padded.extend(std::iter::repeat_n('\n', line_offset.saturating_sub(1)));
         padded.push_str(code);
 
-        let eval_result =
-            match Script::parse(Source::from_bytes(padded.as_bytes()), None, &mut self.context) {
-                Ok(script) => script.evaluate(&mut self.context).map(|_| ()),
-                Err(script_err) => {
-                    match Module::parse(
-                        Source::from_bytes(padded.as_bytes()),
-                        None,
-                        &mut self.context,
-                    ) {
-                        Ok(module) => self.eval_module(&module),
-                        Err(_) => Err(script_err),
-                    }
-                }
-            };
-
-        eval_result.map_err(|err| {
+        self.eval_script_or_module(&padded).map_err(|err| {
             let file = filename.to_owned();
             let line = line_offset;
             if let Some(message) = self.state.borrow_mut().user_error.take() {
@@ -416,9 +413,7 @@ impl JsEngine for BoaEngine {
             } else {
                 JogError::JsEval { file, line, message: err.to_string() }
             }
-        })?;
-
-        Ok(())
+        })
     }
 
     fn take_output(&mut self) -> String {
