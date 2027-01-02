@@ -263,8 +263,8 @@ impl LocalModuleLoader {
                 .into());
         }
 
-        if let Some(cached) = self.cache.borrow().get(&canonical).cloned() {
-            return Ok(cached);
+        if let Some(cached) = self.cache.borrow().get(&canonical) {
+            return Ok(cached.clone());
         }
 
         let module = if is_typescript_path(&canonical) {
