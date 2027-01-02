@@ -1,13 +1,26 @@
 use std::path::{Path, PathBuf};
 
+use boa_engine::value::TryFromJs;
+use boa_engine::{Context, JsResult, JsValue};
+
 use crate::error::{JogError, Result};
 use crate::whitespace;
 
 /// Formatting options accepted by `jog.out(text, opts)` and `jog.outl(text, opts)`.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, TryFromJs)]
+#[boa(rename_all = "camelCase")]
 pub struct OutOptions {
+    #[boa(from_js_with = "default_if_undefined")]
     pub dedent: bool,
+    #[boa(from_js_with = "default_if_undefined")]
     pub trim_blank_lines: bool,
+}
+
+fn default_if_undefined<T>(value: &JsValue, context: &mut Context) -> JsResult<T>
+where
+    T: TryFromJs + Default,
+{
+    if value.is_undefined() { Ok(T::default()) } else { T::try_from_js(value, context) }
 }
 
 /// Per-file host state exposed to JavaScript through the global `jog` object.

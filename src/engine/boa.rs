@@ -6,12 +6,12 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use boa_engine::builtins::promise::PromiseState;
+use boa_engine::class::{Class, ClassBuilder};
 use boa_engine::module::{Module, ModuleLoader, ModuleRequest, Referrer};
-use boa_engine::object::{FunctionObjectBuilder, ObjectInitializer};
 use boa_engine::property::Attribute;
 use boa_engine::{
-    Context, JsArgs, JsError, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Script,
-    Source, js_string,
+    Context, Finalize, JsData, JsError, JsNativeError, JsResult, JsString, JsValue, Script, Source,
+    Trace, boa_class, js_string,
 };
 use oxc_resolver::{ResolveError, ResolveOptions, Resolver};
 use swc_common::SourceMap;
@@ -29,37 +29,107 @@ struct SharedHost {
     user_error: Option<String>,
 }
 
-thread_local! {
-    static ACTIVE_HOST: RefCell<Option<Rc<RefCell<SharedHost>>>> = const { RefCell::new(None) };
+#[derive(Debug, JsData, Trace, Finalize)]
+struct JogGlobal {
+    #[unsafe_ignore_trace]
+    state: Rc<RefCell<SharedHost>>,
 }
 
-/// RAII guard that binds a `BoaEngine`'s host state for the duration of `eval`
-/// and restores any prior binding on drop (including on panic).
-struct ActiveHostGuard {
-    previous: Option<Rc<RefCell<SharedHost>>>,
-}
-
-impl ActiveHostGuard {
-    fn enter(state: &Rc<RefCell<SharedHost>>) -> Self {
-        let previous = ACTIVE_HOST.with(|slot| slot.borrow_mut().replace(Rc::clone(state)));
-        Self { previous }
+#[boa_class(rename = "Jog")]
+#[boa(rename_all = "camelCase")]
+impl JogGlobal {
+    #[boa(constructor)]
+    fn constructor() -> JsResult<Self> {
+        Err(JsNativeError::typ().with_message("Jog is not a constructor").into())
     }
-}
 
-impl Drop for ActiveHostGuard {
-    fn drop(&mut self) {
-        ACTIVE_HOST.with(|slot| {
-            *slot.borrow_mut() = self.previous.take();
-        });
+    #[boa(getter)]
+    fn in_file(&self) -> JsString {
+        js_string!(self.state.borrow().host.in_file.as_str())
     }
-}
 
-fn with_active_host<R>(f: impl FnOnce(&mut SharedHost) -> JsResult<R>) -> JsResult<R> {
-    let state = ACTIVE_HOST
-        .with(|slot| slot.borrow().clone())
-        .ok_or_else(|| JsNativeError::error().with_message("jog host state is not active"))?;
-    let mut borrowed = state.borrow_mut();
-    f(&mut borrowed)
+    #[boa(getter)]
+    fn out_file(&self) -> JsString {
+        js_string!(self.state.borrow().host.out_file.as_str())
+    }
+
+    #[boa(getter)]
+    fn previous(&self) -> JsString {
+        js_string!(self.state.borrow().host.previous.as_str())
+    }
+
+    fn out(&self, js_text: JsValue, opts: JsValue, context: &mut Context) -> JsResult<()> {
+        let text = if js_text.is_undefined() {
+            String::new()
+        } else {
+            js_text.to_string(context)?.to_std_string_escaped()
+        };
+        let opts: Option<OutOptions> = opts.try_js_into(&mut *context)?;
+        self.state.borrow_mut().host.out(&text, opts.unwrap_or_default());
+        Ok(())
+    }
+
+    fn outl(&self, js_text: JsValue, opts: JsValue, context: &mut Context) -> JsResult<()> {
+        let text = if js_text.is_undefined() {
+            String::new()
+        } else {
+            js_text.to_string(context)?.to_std_string_escaped()
+        };
+        let opts: Option<OutOptions> = opts.try_js_into(&mut *context)?;
+        self.state.borrow_mut().host.outl(&text, opts.unwrap_or_default());
+        Ok(())
+    }
+
+    #[boa(method)]
+    fn msg(js_text: JsValue, context: &mut Context) -> JsResult<()> {
+        if !js_text.is_undefined() {
+            eprintln!("{}", js_text.to_string(context)?.to_std_string_escaped());
+        }
+        Ok(())
+    }
+
+    fn error(&self, js_text: JsValue, context: &mut Context) -> JsResult<()> {
+        let text = if js_text.is_undefined() {
+            String::new()
+        } else {
+            js_text.to_string(context)?.to_std_string_escaped()
+        };
+        let message = if text.is_empty() { "jog.error() called".to_owned() } else { text };
+        self.state.borrow_mut().user_error = Some(message.clone());
+        Err(JsNativeError::error().with_message(message).into())
+    }
+
+    fn read_file(&self, js_path: JsValue, context: &mut Context) -> JsResult<JsString> {
+        if js_path.is_undefined() {
+            return Err(JsNativeError::typ()
+                .with_message("read_file requires a path argument".to_string())
+                .into());
+        }
+        let path = js_path.to_string(context)?.to_std_string_escaped();
+        let text = self
+            .state
+            .borrow_mut()
+            .host
+            .read_file(Path::new(&path))
+            .map_err(|err| JsNativeError::error().with_message(err.to_string()))?;
+        Ok(js_string!(text.as_str()))
+    }
+
+    fn read_json(&self, js_path: JsValue, context: &mut Context) -> JsResult<JsValue> {
+        if js_path.is_undefined() {
+            return Err(JsNativeError::typ()
+                .with_message("read_json requires a path argument".to_string())
+                .into());
+        }
+        let path = js_path.to_string(context)?.to_std_string_escaped();
+        let value = self
+            .state
+            .borrow_mut()
+            .host
+            .read_json(Path::new(&path))
+            .map_err(|err| JsNativeError::error().with_message(err.to_string()))?;
+        JsValue::from_json(&value, context)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -257,7 +327,7 @@ impl BoaEngine {
         })?;
         let state = Rc::new(RefCell::new(SharedHost { host, user_error: None }));
 
-        register_host_api(&mut context, &in_file)?;
+        register_host_api(&mut context, Rc::clone(&state), &in_file)?;
 
         Ok(Self { context, state })
     }
@@ -276,141 +346,25 @@ impl BoaEngine {
     }
 }
 
-fn register_host_api(context: &mut Context, in_file: &str) -> Result<()> {
-    let in_file_get =
-        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(jog_in_file))
-            .name(js_string!("get inFile"))
-            .build();
+fn register_host_api(
+    context: &mut Context,
+    state: Rc<RefCell<SharedHost>>,
+    in_file: &str,
+) -> Result<()> {
+    let map_err = |err: JsError| JogError::JsEval {
+        file: in_file.to_owned(),
+        line: 0,
+        message: err.to_string(),
+    };
 
-    let out_file_get =
-        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(jog_out_file))
-            .name(js_string!("get outFile"))
-            .build();
+    let mut builder = ClassBuilder::new::<JogGlobal>(context);
+    JogGlobal::init(&mut builder).map_err(map_err)?;
+    let class = builder.build();
+    context.realm().register_class::<JogGlobal>(class);
 
-    let previous_get =
-        FunctionObjectBuilder::new(context.realm(), NativeFunction::from_fn_ptr(jog_previous))
-            .name(js_string!("get previous"))
-            .build();
-
+    let jog_obj = JogGlobal::from_data(JogGlobal { state }, context).map_err(map_err)?;
     let readonly_enum = Attribute::READONLY | Attribute::ENUMERABLE;
-
-    let jog_obj = ObjectInitializer::new(context)
-        .function(NativeFunction::from_fn_ptr(jog_out), js_string!("out"), 2)
-        .function(NativeFunction::from_fn_ptr(jog_outl), js_string!("outl"), 2)
-        .function(NativeFunction::from_fn_ptr(jog_msg), js_string!("msg"), 1)
-        .function(NativeFunction::from_fn_ptr(jog_error), js_string!("error"), 1)
-        .function(NativeFunction::from_fn_ptr(jog_read_file), js_string!("readFile"), 1)
-        .function(NativeFunction::from_fn_ptr(jog_read_json), js_string!("readJson"), 1)
-        .accessor(js_string!("inFile"), Some(in_file_get), None, readonly_enum)
-        .accessor(js_string!("outFile"), Some(out_file_get), None, readonly_enum)
-        .accessor(js_string!("previous"), Some(previous_get), None, readonly_enum)
-        .build();
-
-    context.register_global_property(js_string!("jog"), jog_obj, readonly_enum).map_err(|err| {
-        JogError::JsEval { file: in_file.to_owned(), line: 0, message: err.to_string() }
-    })
-}
-
-fn parse_text_arg(args: &[JsValue], context: &mut Context) -> JsResult<String> {
-    let val = args.get_or_undefined(0);
-    if val.is_undefined() {
-        return Ok(String::new());
-    }
-    Ok(val.to_string(context)?.to_std_string_escaped())
-}
-
-fn parse_out_options(args: &[JsValue], context: &mut Context) -> JsResult<OutOptions> {
-    let opts_val = args.get_or_undefined(1);
-    let Some(obj) = opts_val.as_object() else {
-        return Ok(OutOptions::default());
-    };
-
-    let dedent = obj.get(js_string!("dedent"), context)?.to_boolean();
-    let trim_val = obj.get(js_string!("trimblanklines"), context)?;
-    let trim_blank_lines = if trim_val.is_undefined() {
-        obj.get(js_string!("trimBlankLines"), context)?.to_boolean()
-    } else {
-        trim_val.to_boolean()
-    };
-
-    Ok(OutOptions { dedent, trim_blank_lines })
-}
-
-fn parse_required_path(args: &[JsValue], fn_name: &str, context: &mut Context) -> JsResult<String> {
-    let val = args.get_or_undefined(0);
-    if val.is_undefined() {
-        return Err(JsNativeError::typ()
-            .with_message(format!("{fn_name} requires a path argument"))
-            .into());
-    }
-    Ok(val.to_string(context)?.to_std_string_escaped())
-}
-
-fn jog_in_file(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
-    with_active_host(|state| Ok(JsValue::from(js_string!(state.host.in_file.as_str()))))
-}
-
-fn jog_out_file(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
-    with_active_host(|state| Ok(JsValue::from(js_string!(state.host.out_file.as_str()))))
-}
-
-fn jog_previous(_this: &JsValue, _args: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
-    with_active_host(|state| Ok(JsValue::from(js_string!(state.host.previous.as_str()))))
-}
-
-fn jog_out(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let text = parse_text_arg(args, context)?;
-    let opts = parse_out_options(args, context)?;
-    with_active_host(|state| {
-        state.host.out(&text, opts);
-        Ok(JsValue::undefined())
-    })
-}
-
-fn jog_outl(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let text = parse_text_arg(args, context)?;
-    let opts = parse_out_options(args, context)?;
-    with_active_host(|state| {
-        state.host.outl(&text, opts);
-        Ok(JsValue::undefined())
-    })
-}
-
-fn jog_msg(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let text = parse_text_arg(args, context)?;
-    eprintln!("{text}");
-    Ok(JsValue::undefined())
-}
-
-fn jog_error(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let text = parse_text_arg(args, context)?;
-    let message = if text.is_empty() { "jog.error() called".to_owned() } else { text };
-    with_active_host(|state| {
-        state.user_error = Some(message.clone());
-        Err(JsNativeError::error().with_message(message).into())
-    })
-}
-
-fn jog_read_file(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let path = parse_required_path(args, "jog.readFile", context)?;
-    let text = with_active_host(|state| {
-        state
-            .host
-            .read_file(Path::new(&path))
-            .map_err(|err| JsNativeError::error().with_message(err.to_string()).into())
-    })?;
-    Ok(JsValue::from(js_string!(text.as_str())))
-}
-
-fn jog_read_json(_this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-    let path = parse_required_path(args, "jog.readJson", context)?;
-    let value = with_active_host(|state| {
-        state
-            .host
-            .read_json(Path::new(&path))
-            .map_err(|err| JsNativeError::error().with_message(err.to_string()).into())
-    })?;
-    JsValue::from_json(&value, context)
+    context.register_global_property(js_string!("jog"), jog_obj, readonly_enum).map_err(map_err)
 }
 
 impl JsEngine for BoaEngine {
@@ -430,7 +384,6 @@ impl JsEngine for BoaEngine {
 
     fn eval(&mut self, code: &str, filename: &str, line_offset: usize) -> Result<()> {
         self.state.borrow_mut().user_error = None;
-        let _guard = ActiveHostGuard::enter(&self.state);
 
         // Prepend blank lines so Boa stack traces report the host file's exact line numbers.
         let mut padded = String::with_capacity(line_offset + code.len());
@@ -505,7 +458,7 @@ mod tests {
                 jog.outl("world");
                 jog.outl();
                 jog.out("    a\n    b\n", { dedent: true });
-                jog.out("\n\n  trimmed  \n\n", { trimblanklines: true });
+                jog.out("\n\n  trimmed  \n\n", { trimBlankLines: true });
                 "#,
                 "input.rs",
                 1,
