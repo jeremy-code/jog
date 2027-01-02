@@ -1,16 +1,20 @@
-use std::borrow::Cow;
-use std::collections::HashSet;
-use std::io::{self, Read as _, Write as _};
-use std::path::{Path, PathBuf};
+use std::{
+    borrow::Cow,
+    collections::HashSet,
+    io::{self, Read as _, Write as _},
+    path::{Path, PathBuf},
+};
 
 use ignore::WalkBuilder;
 use rayon::prelude::*;
 
-use crate::engine::boa::BoaEngine;
-use crate::error::{JogError, Result};
-use crate::host_api::HostContext;
-use crate::options::JogOptions;
-use crate::parser;
+use crate::{
+    engine::boa::BoaEngine,
+    error::{JogError, Result},
+    host_api::HostContext,
+    options::JogOptions,
+    parser,
+};
 
 #[derive(Debug)]
 enum InputTarget {

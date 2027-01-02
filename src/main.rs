@@ -1,8 +1,7 @@
 use std::process::ExitCode;
 
 use clap::Parser;
-use jog::options::JogOptions;
-use jog::runner;
+use jog::{options::JogOptions, runner};
 
 fn main() -> ExitCode {
     match runner::run(&JogOptions::parse()) {

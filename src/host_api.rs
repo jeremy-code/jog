@@ -1,10 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use boa_engine::value::TryFromJs;
-use boa_engine::{Context, JsResult, JsValue};
+use boa_engine::{Context, JsResult, JsValue, value::TryFromJs};
 
-use crate::error::{JogError, Result};
-use crate::whitespace;
+use crate::{
+    error::{JogError, Result},
+    whitespace,
+};
 
 /// Formatting options accepted by `jog.out(text, opts)` and `jog.outl(text, opts)`.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, TryFromJs)]

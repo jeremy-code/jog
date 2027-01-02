@@ -2,11 +2,13 @@ use std::borrow::Cow;
 
 use memchr::memmem::Finder;
 
-use crate::checksum;
-use crate::engine::JsEngine;
-use crate::error::{JogError, Result};
-use crate::options::JogOptions;
-use crate::whitespace::dedent_lines;
+use crate::{
+    checksum,
+    engine::JsEngine,
+    error::{JogError, Result},
+    options::JogOptions,
+    whitespace::dedent_lines,
+};
 
 #[derive(Debug)]
 struct CodeBlock<'a> {
@@ -273,11 +275,12 @@ mod tests {
     use std::path::PathBuf;
 
     use super::process_str;
-    use crate::engine::JsEngine;
-    use crate::engine::boa::BoaEngine;
-    use crate::error::{JogError, Result};
-    use crate::host_api::HostContext;
-    use crate::options::JogOptions;
+    use crate::{
+        engine::{JsEngine, boa::BoaEngine},
+        error::{JogError, Result},
+        host_api::HostContext,
+        options::JogOptions,
+    };
 
     struct MockEngine {
         next_output: String,

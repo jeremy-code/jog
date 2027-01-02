@@ -1,6 +1,4 @@
-use std::fmt::Write as _;
-use std::path::PathBuf;
-use std::process::ExitCode;
+use std::{fmt::Write as _, path::PathBuf, process::ExitCode};
 
 use thiserror::Error;
 

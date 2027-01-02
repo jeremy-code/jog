@@ -1,4 +1,4 @@
-use std::fmt::Write;
+use std::fmt::Write as _;
 
 use memchr::memmem::Finder;
 use sha2::{Digest, Sha256};

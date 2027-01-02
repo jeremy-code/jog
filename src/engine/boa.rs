@@ -1,27 +1,30 @@
-use std::cell::RefCell;
-use std::collections::HashMap;
-use std::io;
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 
-use boa_engine::builtins::promise::PromiseState;
-use boa_engine::class::{Class, ClassBuilder};
-use boa_engine::module::{Module, ModuleLoader, ModuleRequest, Referrer};
-use boa_engine::property::Attribute;
 use boa_engine::{
     Context, Finalize, JsData, JsError, JsNativeError, JsResult, JsString, JsValue, Script, Source,
-    Trace, boa_class, js_string,
+    Trace, boa_class,
+    builtins::promise::PromiseState,
+    class::{Class, ClassBuilder},
+    js_string,
+    module::{Module, ModuleLoader, ModuleRequest, Referrer},
+    property::Attribute,
 };
 use oxc_resolver::{ResolveError, ResolveOptions, Resolver};
-use swc_common::SourceMap;
-use swc_common::errors::Handler;
-use swc_common::sync::Lrc;
+use swc_common::{SourceMap, errors::Handler, sync::Lrc};
 use swc_ts_fast_strip::{Mode, Options as TsStripOptions};
 
-use crate::engine::JsEngine;
-use crate::error::{JogError, Result};
-use crate::host_api::{HostContext, OutOptions};
+use crate::{
+    engine::JsEngine,
+    error::{JogError, Result},
+    host_api::{HostContext, OutOptions},
+};
 
 #[derive(Debug)]
 struct SharedHost {
@@ -435,11 +438,9 @@ mod tests {
     use std::path::PathBuf;
 
     use super::BoaEngine;
-    use crate::engine::JsEngine;
-    use crate::error::JogError;
-    use crate::host_api::HostContext;
-    use crate::options::JogOptions;
-    use crate::parser;
+    use crate::{
+        engine::JsEngine, error::JogError, host_api::HostContext, options::JogOptions, parser,
+    };
 
     fn test_engine(base_dir: PathBuf, sandbox_root: Option<PathBuf>) -> BoaEngine {
         let host = HostContext::new("input.rs", "output.rs", base_dir, sandbox_root);
