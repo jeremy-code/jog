@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use boa_engine::builtins::promise::PromiseState;
-use boa_engine::module::{Module, ModuleLoader, Referrer};
+use boa_engine::module::{Module, ModuleLoader, ModuleRequest, Referrer};
 use boa_engine::object::{FunctionObjectBuilder, ObjectInitializer};
 use boa_engine::property::Attribute;
 use boa_engine::{
@@ -224,15 +224,15 @@ impl LocalModuleLoader {
 }
 
 impl ModuleLoader for LocalModuleLoader {
+    #[expect(clippy::future_not_send, reason = "Boa's Context and Module are single-threaded")]
     fn load_imported_module(
-        &self,
+        self: Rc<Self>,
         referrer: Referrer,
-        specifier: JsString,
-        finish_load: Box<dyn FnOnce(JsResult<Module>, &mut Context)>,
-        context: &mut Context,
-    ) {
-        let result = self.resolve_and_load(&referrer, &specifier, context);
-        finish_load(result, context);
+        request: ModuleRequest,
+        context: &RefCell<&mut Context>,
+    ) -> impl Future<Output = JsResult<Module>> {
+        let mut ctx = context.borrow_mut();
+        std::future::ready(self.resolve_and_load(&referrer, request.specifier(), &mut ctx))
     }
 }
 
@@ -264,7 +264,7 @@ impl BoaEngine {
 
     fn eval_module(&mut self, module: &Module) -> JsResult<()> {
         let promise = module.load_link_evaluate(&mut self.context);
-        self.context.run_jobs();
+        self.context.run_jobs()?;
 
         match promise.state() {
             PromiseState::Fulfilled(_) => Ok(()),
