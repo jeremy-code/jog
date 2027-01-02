@@ -186,7 +186,9 @@ where
                                 &markers.end_out,
                                 &new_sum,
                             ));
-                            output.push_str(eol);
+                            if let Some(eol) = eol {
+                                output.push_str(eol.as_str());
+                            }
                         } else {
                             output.push_str(raw_line);
                         }
@@ -267,10 +269,10 @@ fn detect_line_ending(input: &str) -> LineEnding {
     }
 }
 
-fn split_eol(line: &str) -> (&str, &str) {
+fn split_eol(line: &str) -> (&str, Option<LineEnding>) {
     line.strip_suffix("\r\n").map_or_else(
-        || line.strip_suffix('\n').map_or((line, ""), |body| (body, "\n")),
-        |body| (body, "\r\n"),
+        || line.strip_suffix('\n').map_or((line, None), |body| (body, Some(LineEnding::Lf))),
+        |body| (body, Some(LineEnding::Crlf)),
     )
 }
 
