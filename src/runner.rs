@@ -33,9 +33,10 @@ impl InputTarget {
     fn base_dir(&self, cwd: &Path) -> PathBuf {
         match self {
             Self::Stdin => cwd.to_path_buf(),
-            Self::File { path, .. } => {
-                path.parent().map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-            }
+            Self::File { path, .. } => path
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map_or_else(|| cwd.to_path_buf(), Path::to_path_buf),
         }
     }
 
@@ -146,7 +147,7 @@ fn read_target(target: &InputTarget) -> Result<Option<String>> {
                 Err(_) if *from_dir => Ok(None),
                 Err(err) => Err(JogError::from_io_error(
                     io::Error::new(io::ErrorKind::InvalidData, err),
-                    PathBuf::from("<stdin>"),
+                    path.clone(),
                 )),
             }
         }
