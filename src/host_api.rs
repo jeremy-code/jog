@@ -12,9 +12,9 @@ use crate::{
 #[boa(rename_all = "camelCase")]
 pub struct OutOptions {
     #[boa(from_js_with = "default_if_undefined")]
-    pub dedent: bool,
+    dedent: bool,
     #[boa(from_js_with = "default_if_undefined")]
-    pub trim_blank_lines: bool,
+    trim_blank_lines: bool,
 }
 
 fn default_if_undefined<T>(value: &JsValue, context: &mut Context) -> JsResult<T>

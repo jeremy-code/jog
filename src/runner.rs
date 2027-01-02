@@ -111,7 +111,7 @@ pub fn run(options: &JogOptions) -> Result<()> {
         return Ok(());
     }
 
-    let mut drifted_files: Vec<PathBuf> = targets
+    let mut drifted_files = targets
         .par_bridge()
         .map(|target| process_target(&target?, options, &cwd, sandbox_root.as_deref()))
         .filter_map(|res| match res {

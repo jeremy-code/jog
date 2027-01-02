@@ -3,7 +3,7 @@
 /// Returns the longest common leading whitespace prefix across all non-blank lines.
 #[must_use]
 pub fn common_whitespace_prefix<'a>(lines: &[&'a str]) -> &'a str {
-    let mut prefix: Option<&'a str> = None;
+    let mut prefix = None;
 
     for &line in lines {
         if line.trim().is_empty() {
@@ -21,7 +21,7 @@ pub fn common_whitespace_prefix<'a>(lines: &[&'a str]) -> &'a str {
 /// Strips the common leading whitespace prefix from `text`, preserving line endings as `\n`.
 #[must_use]
 pub fn dedent(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
+    let lines = text.lines().collect::<Vec<_>>();
     let mut out = dedent_lines(&lines).join("\n");
     if text.ends_with('\n') && !lines.is_empty() {
         out.push('\n');
@@ -45,7 +45,7 @@ pub fn dedent_lines<'a>(lines: &[&'a str]) -> Vec<&'a str> {
 /// Removes leading and trailing blank lines from `text`.
 #[must_use]
 pub fn trim_blank_lines(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().collect();
+    let lines = text.lines().collect::<Vec<_>>();
     let start = lines.iter().position(|line| !line.trim().is_empty()).unwrap_or(lines.len());
     let end = lines.iter().rposition(|line| !line.trim().is_empty()).map_or(start, |idx| idx + 1);
 

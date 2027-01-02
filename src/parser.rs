@@ -68,7 +68,7 @@ where
     let line_ending = detect_line_ending(input);
     let mut output = String::with_capacity(input.len());
     let mut state = State::Outside;
-    let mut engine: Option<E> = None;
+    let mut engine = None;
 
     for (idx, raw_line) in input.split_inclusive('\n').enumerate() {
         let line_no = idx + 1;

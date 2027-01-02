@@ -27,7 +27,7 @@ use crate::{
     host_api::{HostContext, OutOptions},
 };
 
-#[derive(Debug, JsData, Trace, Finalize)]
+#[derive(Debug, Finalize, JsData, Trace)]
 struct JogGlobal {
     #[unsafe_ignore_trace]
     host: Rc<RefCell<HostContext>>,
@@ -213,9 +213,10 @@ impl LocalModuleLoader {
         Self { resolver, base_dir, sandbox_root, cache: RefCell::new(HashMap::new()) }
     }
 
-    fn resolve_module_path(&self, referrer: &Referrer, spec: &str) -> JsResult<PathBuf> {
-        let is_local_path =
-            spec.starts_with("./") || spec.starts_with("../") || Path::new(spec).is_absolute();
+    fn resolve_module_path(&self, referrer: &Referrer, specifier: &str) -> JsResult<PathBuf> {
+        let is_local_path = specifier.starts_with("./")
+            || specifier.starts_with("../")
+            || Path::new(specifier).is_absolute();
 
         let raw_dir = referrer
             .path()
@@ -224,18 +225,21 @@ impl LocalModuleLoader {
             .unwrap_or(&self.base_dir);
         let referrer_dir = std::fs::canonicalize(raw_dir).unwrap_or_else(|_| raw_dir.to_path_buf());
 
-        let resolution = self.resolver.resolve(&referrer_dir, spec).map_err(|err| match err {
-            ResolveError::Builtin { resolved, .. } => JsNativeError::typ().with_message(format!(
-                "Node built-in module `{resolved}` is not supported (pure-JS ESM only)"
-            )),
-            other => JsNativeError::error()
-                .with_message(format!("failed to resolve module `{spec}`: {other}")),
-        })?;
+        let resolution =
+            self.resolver.resolve(&referrer_dir, specifier).map_err(|err| match err {
+                ResolveError::Builtin { resolved, .. } => {
+                    JsNativeError::typ().with_message(format!(
+                        "Node built-in module `{resolved}` is not supported (pure-JS ESM only)"
+                    ))
+                }
+                other => JsNativeError::error()
+                    .with_message(format!("failed to resolve module `{specifier}`: {other}")),
+            })?;
 
         let resolved_path = resolution.path().to_path_buf();
         if is_commonjs_path(&resolved_path) {
             return Err(JsNativeError::typ()
-                .with_message(format!("CommonJS module `{spec}` is not supported (ESM only)"))
+                .with_message(format!("CommonJS module `{specifier}` is not supported (ESM only)"))
                 .into());
         }
 
@@ -251,9 +255,10 @@ impl LocalModuleLoader {
         Ok(resolved_path)
     }
 
-    fn parse_module(path: &Path, spec: &str, context: &mut Context) -> JsResult<Module> {
+    fn parse_module(path: &Path, specifier: &str, context: &mut Context) -> JsResult<Module> {
         let read_error = |err: io::Error| {
-            JsNativeError::error().with_message(format!("failed to read module `{spec}`: {err}"))
+            JsNativeError::error()
+                .with_message(format!("failed to read module `{specifier}`: {err}"))
         };
 
         if is_typescript_path(path) {

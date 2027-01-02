@@ -30,15 +30,14 @@ impl Default for Markers {
 impl FromStr for Markers {
     type Err = JogError;
 
-    fn from_str(spec: &str) -> Result<Self> {
-        let parts: Vec<&str> = spec.split_whitespace().collect();
+    fn from_str(s: &str) -> Result<Self> {
+        let parts = s.split_whitespace().collect::<Vec<_>>();
         let [start, end_code, end_out] = parts.as_slice() else {
             return Err(JogError::InvalidOption(format!(
                 "--markers requires exactly 3 space-separated tokens, got {}",
                 parts.len()
             )));
         };
-
         Ok(Self {
             start: (*start).to_owned(),
             end_code: (*end_code).to_owned(),
