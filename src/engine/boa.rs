@@ -93,13 +93,12 @@ impl JogGlobal {
 
     fn error(&self, js_text: JsValue, context: &mut Context) -> JsResult<()> {
         let text = if js_text.is_undefined() {
-            String::new()
+            "jog.error() called".to_owned()
         } else {
             js_text.to_string(context)?.to_std_string_escaped()
         };
-        let message = if text.is_empty() { "jog.error() called".to_owned() } else { text };
-        self.state.borrow_mut().user_error = Some(message.clone());
-        Err(JsNativeError::error().with_message(message).into())
+        self.state.borrow_mut().user_error = Some(text.clone());
+        Err(JsNativeError::error().with_message(text).into())
     }
 
     fn read_file(&self, js_path: JsValue, context: &mut Context) -> JsResult<JsString> {
