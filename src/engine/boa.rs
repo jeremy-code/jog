@@ -57,24 +57,14 @@ impl JogGlobal {
     }
 
     fn out(&self, js_text: JsValue, opts: JsValue, context: &mut Context) -> JsResult<()> {
-        let text = if js_text.is_undefined() {
-            String::new()
-        } else {
-            js_text.to_string(context)?.to_std_string_escaped()
-        };
-        let opts: Option<OutOptions> = opts.try_js_into(&mut *context)?;
-        self.host.borrow_mut().out(&text, opts.unwrap_or_default());
+        let (text, opts) = parse_out_args(&js_text, &opts, context)?;
+        self.host.borrow_mut().out(&text, opts);
         Ok(())
     }
 
     fn outl(&self, js_text: JsValue, opts: JsValue, context: &mut Context) -> JsResult<()> {
-        let text = if js_text.is_undefined() {
-            String::new()
-        } else {
-            js_text.to_string(context)?.to_std_string_escaped()
-        };
-        let opts: Option<OutOptions> = opts.try_js_into(&mut *context)?;
-        self.host.borrow_mut().outl(&text, opts.unwrap_or_default());
+        let (text, opts) = parse_out_args(&js_text, &opts, context)?;
+        self.host.borrow_mut().outl(&text, opts);
         Ok(())
     }
 
@@ -99,13 +89,13 @@ impl JogGlobal {
     fn read_file(&self, js_path: JsValue, context: &mut Context) -> JsResult<JsString> {
         if js_path.is_undefined() {
             return Err(JsNativeError::typ()
-                .with_message("read_file requires a path argument".to_string())
+                .with_message("jog.readFile requires a path argument")
                 .into());
         }
         let path = js_path.to_string(context)?.to_std_string_escaped();
         let text = self
             .host
-            .borrow_mut()
+            .borrow()
             .read_file(Path::new(&path))
             .map_err(|err| JsNativeError::error().with_message(err.to_string()))?;
         Ok(js_string!(text.as_str()))
@@ -114,17 +104,31 @@ impl JogGlobal {
     fn read_json(&self, js_path: JsValue, context: &mut Context) -> JsResult<JsValue> {
         if js_path.is_undefined() {
             return Err(JsNativeError::typ()
-                .with_message("read_json requires a path argument".to_string())
+                .with_message("jog.readJson requires a path argument")
                 .into());
         }
         let path = js_path.to_string(context)?.to_std_string_escaped();
         let value = self
             .host
-            .borrow_mut()
+            .borrow()
             .read_json(Path::new(&path))
             .map_err(|err| JsNativeError::error().with_message(err.to_string()))?;
         JsValue::from_json(&value, context)
     }
+}
+
+fn parse_out_args(
+    js_text: &JsValue,
+    opts: &JsValue,
+    context: &mut Context,
+) -> JsResult<(String, OutOptions)> {
+    let text = if js_text.is_undefined() {
+        String::new()
+    } else {
+        js_text.to_string(context)?.to_std_string_escaped()
+    };
+    let opts: Option<OutOptions> = opts.try_js_into(context)?;
+    Ok((text, opts.unwrap_or_default()))
 }
 
 #[derive(Clone, Default)]
@@ -228,7 +232,7 @@ impl LocalModuleLoader {
                 .with_message(format!("failed to resolve module `{spec}`: {other}")),
         })?;
 
-        let resolved_path = resolution.full_path();
+        let resolved_path = resolution.path().to_path_buf();
         if is_commonjs_path(&resolved_path) {
             return Err(JsNativeError::typ()
                 .with_message(format!("CommonJS module `{spec}` is not supported (ESM only)"))

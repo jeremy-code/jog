@@ -193,6 +193,17 @@ where
                     }
 
                     State::Outside
+                } else if line_body.contains(&markers.start)
+                    || line_body.contains(&markers.end_code)
+                {
+                    return Err(JogError::Parse {
+                        file: filename.to_owned(),
+                        line: line_no,
+                        message: format!(
+                            "unexpected marker inside output block (missing `{}`)",
+                            markers.end_out
+                        ),
+                    });
                 } else {
                     previous_output.push_str(raw_line);
                     State::InOutput { code, previous_output }
@@ -434,5 +445,55 @@ existing output
             matches!(err, JogError::ChecksumMissing { line: 5, .. }),
             "expected ChecksumMissing at line 5, got {err:?}"
         );
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "test asserts Parse error on nested marker")]
+    fn unterminated_output_rejects_nested_markers() {
+        let opts = JogOptions::default();
+        let input = "// [[[jog
+// jog.outl('first');
+// ]]]
+old output
+// [[[jog
+// jog.outl('second');
+// ]]]
+// [[[end]]]
+";
+
+        let err = process_str(input, "demo.rs", &opts, || boa_for("demo.rs"))
+            .expect_err("missing [[[end]]] before next block should fail");
+        assert!(
+            matches!(err, JogError::Parse { line: 5, .. }),
+            "expected Parse error at line 5, got {err:?}"
+        );
+    }
+
+    #[test]
+    #[expect(clippy::expect_used, reason = "test fixtures should not fail")]
+    fn crlf_round_trip_with_checksum() {
+        let opts = JogOptions { checksum: true, ..JogOptions::default() };
+        let input = "// [[[jog
+// jog.outl('a');
+// jog.outl('b');
+// ]]]
+// [[[end]]]
+";
+
+        let first = process_str(input, "demo.rs", &opts, || boa_for("demo.rs"))
+            .expect("first CRLF run should succeed");
+        assert!(first.contains(
+            "a
+b
+// [[[end]]] (sum: "
+        ));
+        assert!(first.ends_with(
+            ")
+"
+        ));
+
+        let second = process_str(&first, "demo.rs", &opts, || boa_for("demo.rs"))
+            .expect("second CRLF run should verify checksum cleanly");
+        assert_eq!(second, first);
     }
 }

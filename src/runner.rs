@@ -73,13 +73,12 @@ pub fn run(options: &JogOptions) -> Result<()> {
         .filter(|path| path.as_os_str() != "-")
         .collect::<Vec<_>>();
 
+    let mut has_dir = false;
     for &path in &file_paths {
-        if !path.exists() {
-            return Err(JogError::from_io_error(
-                io::Error::new(io::ErrorKind::NotFound, "path not found"),
-                path.to_path_buf(),
-            ));
-        }
+        // Also, validates that the path exists, is not a symlink, and has correctpermissions
+        let metadata = std::fs::metadata(path)
+            .map_err(|source| JogError::from_io_error(source, path.to_path_buf()))?;
+        has_dir |= metadata.is_dir();
     }
 
     if options.output.is_some() {
@@ -88,7 +87,7 @@ pub fn run(options: &JogOptions) -> Result<()> {
                 "-o/--output can only be used with a single input file or stdin".to_owned(),
             ));
         }
-        if file_paths.iter().any(|path| path.is_dir()) {
+        if has_dir {
             return Err(JogError::InvalidOption(
                 "-o/--output cannot be used with directory inputs".to_owned(),
             ));
@@ -233,6 +232,7 @@ fn walk_files<'a>(
         if !entry.file_type().is_some_and(|file_type| file_type.is_file()) {
             return None;
         }
+        let from_dir = entry.depth() > 0;
         let path = entry.into_path();
 
         if let Some(ref mut seen) = seen
@@ -240,7 +240,6 @@ fn walk_files<'a>(
         {
             return None;
         }
-        let from_dir = !paths.iter().any(|&p| p == path);
         Some(Ok(InputTarget::File { path, from_dir }))
     })
 }
