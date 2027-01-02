@@ -4,8 +4,7 @@ use memchr::memmem::Finder;
 use sha2::{Digest, Sha256};
 
 /// Length of the hex checksum prefix embedded in `[[[end]]] (sum: ...)`.
-pub const CHECKSUM_HEX_LEN: usize = 10;
-
+const CHECKSUM_HEX_LEN: usize = 10;
 const SUM_PREFIX: &str = "(sum: ";
 
 /// Computes a deterministic 10-hex-character SHA-256 checksum over `content`,
@@ -36,14 +35,10 @@ pub fn compute_hash(content: &str) -> String {
 /// Extracts an existing checksum token from an `[[[end]]]` line, if present.
 #[must_use]
 pub fn parse_from_end_line(line: &str) -> Option<&str> {
-    let start = line.find(SUM_PREFIX)? + SUM_PREFIX.len();
-    let rest = &line[start..];
-    let end = rest.find(')')?;
-    let token = rest[..end].trim();
-    if token.is_empty() {
-        return None;
-    }
-    Some(token)
+    let (_, rest) = line.split_once(SUM_PREFIX)?;
+    let (token, _) = rest.split_once(')')?;
+    let token = token.trim();
+    (!token.is_empty()).then_some(token)
 }
 
 /// Formats an `[[[end]]]` line (without its trailing newline) with an updated `(sum: <hash>)` token.
@@ -52,31 +47,35 @@ pub fn parse_from_end_line(line: &str) -> Option<&str> {
 /// (such as `-->` or `*/`) remain intact.
 #[must_use]
 pub fn format_end_line(line_without_eol: &str, end_marker: &str, checksum: &str) -> String {
-    if let Some(start) = line_without_eol.find(SUM_PREFIX)
-        && let Some(rel_end) = line_without_eol[start + SUM_PREFIX.len()..].find(')')
+    // 1. Replace an existing "(sum: <old>)" token in place.
+    if let Some((head, after_prefix)) = line_without_eol.split_once(SUM_PREFIX)
+        && let Some((_, tail)) = after_prefix.split_once(')')
     {
-        let token_start = start + SUM_PREFIX.len();
-        let token_end = token_start + rel_end;
-        let mut out = String::with_capacity(line_without_eol.len() + CHECKSUM_HEX_LEN);
-        out.push_str(&line_without_eol[..token_start]);
-        out.push_str(checksum);
-        out.push_str(&line_without_eol[token_end..]);
-        return out;
+        let mut output =
+            String::with_capacity(head.len() + SUM_PREFIX.len() + checksum.len() + 1 + tail.len());
+        output.push_str(head);
+        output.push_str(SUM_PREFIX);
+        output.push_str(checksum);
+        output.push(')');
+        output.push_str(tail);
+        return output;
     }
 
-    if let Some(marker_pos) = line_without_eol.find(end_marker) {
-        let insert_at = marker_pos + end_marker.len();
-        let mut out =
-            String::with_capacity(line_without_eol.len() + SUM_PREFIX.len() + CHECKSUM_HEX_LEN + 2);
-        out.push_str(&line_without_eol[..insert_at]);
-        out.push_str(" (sum: ");
-        out.push_str(checksum);
-        out.push(')');
-        out.push_str(&line_without_eol[insert_at..]);
-        return out;
-    }
+    // 2. Insert " (sum: <checksum>)" after end_marker, or append at EOL.
+    let (head, tail) = match line_without_eol.find(end_marker) {
+        Some(pos) => line_without_eol.split_at(pos + end_marker.len()),
+        None => (line_without_eol, ""),
+    };
 
-    format!("{line_without_eol} (sum: {checksum})")
+    let mut output =
+        String::with_capacity(head.len() + 1 + SUM_PREFIX.len() + checksum.len() + 1 + tail.len());
+    output.push_str(head);
+    output.push(' ');
+    output.push_str(SUM_PREFIX);
+    output.push_str(checksum);
+    output.push(')');
+    output.push_str(tail);
+    output
 }
 
 #[cfg(test)]
